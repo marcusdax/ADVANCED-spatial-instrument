@@ -1039,6 +1039,15 @@ export async function runOfflineOrLocalAdvisor(opts: {
  * or delivery manifest fields via local Masternex Qwen2.5-VL, server /api/v1/ocr/extract,
  * or deterministic offline fallback.
  */
+/** Label text an operator can confirm from an OCR result (never invented). */
+export function ocrLabelOf(doc: { structuredFields: Record<string, string | number> }): string {
+  const f = doc.structuredFields;
+  const parts = [f.manufacturerOrIssuer, f.materialSpec].filter((v) => typeof v === "string" && v.trim()) as string[];
+  const joined = parts.join(" ").trim();
+  if (joined) return joined.slice(0, 120);
+  return typeof f.suggestedLabelLine === "string" ? f.suggestedLabelLine.slice(0, 120) : "";
+}
+
 export async function extractDocumentWithVisionOcr(opts: {
   imageDataUrl: string;
   filename: string;
@@ -1147,40 +1156,37 @@ export async function extractDocumentWithVisionOcr(opts: {
     }
   }
 
-  // 3. Offline deterministic fallback from parcel & document type
-  const nominalSqFt = Math.round(opts.job.footprint.w * opts.job.footprint.d);
-  const structuredFields: Record<string, string | number> =
-    opts.docType === "shingle_wrapper"
-      ? {
-          manufacturerOrIssuer: opts.job.truthLabel.split(" ")[0] || "GAF",
-          materialSpec: opts.job.truthLabel,
-          productOrPermitId: `${opts.job.code}-MAT-LOT`,
-        }
-      : opts.docType === "insurance_dec"
-        ? {
-            manufacturerOrIssuer: "Carrier Loss Scope",
-            productOrPermitId: `DEC-${opts.job.code}`,
-            statedAreaSqFt: nominalSqFt,
-            materialSpec: opts.job.material,
-            coverageOrAmount: "$24,500 RCV",
-          }
-        : {
-            manufacturerOrIssuer: opts.job.place,
-            productOrPermitId: `DOC-${opts.job.code}`,
-            statedAreaSqFt: nominalSqFt,
-            materialSpec: opts.job.material,
-            effectiveDate: new Date().toISOString().slice(0, 10),
-          };
-
-  return {
-    id: `ocr-${Date.now()}`,
-    docType: opts.docType,
-    filename: opts.filename,
-    rawText: `[OFFLINE OCR RECORD] ${opts.docType} · ${opts.filename} · Parcel ${opts.job.code} (${opts.job.truthLabel})`,
-    structuredFields,
-    confidence: 0.74,
-    sha256: sha,
-    sourceEngine: "offline_ocr_heuristic",
-    extractedAt: new Date().toISOString(),
-  };
+  // 3. Offline OCR with Tesseract.js (WASM). Reads only the text actually in the image:
+  // no structured fields are invented. First use downloads the English model (~10 MB).
+  try {
+    const { recognize } = await import("tesseract.js");
+    const result = await recognize(opts.imageDataUrl, "eng");
+    const rawText = (result.data.text ?? "").replace(/[ \t]+\n/g, "\n").trim();
+    if (!rawText) throw new Error("No readable text found in the photo.");
+    // Manufacturer and product usually sit on the first two text lines of a wrapper.
+    const firstLine = rawText
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l.length >= 3)
+      .slice(0, 2)
+      .join(" ");
+    return {
+      id: `ocr-${Date.now()}`,
+      docType: opts.docType,
+      filename: opts.filename,
+      rawText: rawText.slice(0, 4000),
+      // Only a suggested label line; the operator confirms or edits it.
+      structuredFields: firstLine ? { suggestedLabelLine: firstLine.slice(0, 120) } : {},
+      confidence: Math.max(0, Math.min(1, (result.data.confidence ?? 0) / 100)),
+      sha256: sha,
+      sourceEngine: "tesseract_offline",
+      extractedAt: new Date().toISOString(),
+    };
+  } catch (err) {
+    throw new Error(
+      err instanceof Error && err.message.startsWith("No readable")
+        ? err.message
+        : "OCR unavailable: no vision service reachable and the offline text reader could not load. Type the label instead.",
+    );
+  }
 }

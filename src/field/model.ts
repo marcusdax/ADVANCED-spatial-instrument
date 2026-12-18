@@ -104,7 +104,7 @@ export type ExtractedDocument = {
   structuredFields: Record<string, string | number>;
   confidence: number;
   sha256: string;
-  sourceEngine: "gemini_vision" | "masternex_qwen_vl" | "offline_ocr_heuristic";
+  sourceEngine: "gemini_vision" | "masternex_qwen_vl" | "tesseract_offline" | "offline_ocr_heuristic";
   extractedAt: string;
 };
 
@@ -768,7 +768,7 @@ export function liveFindings(job: Job, walk: Walk): LiveFinding[] {
   const voice = (walk.voiceFindings ?? []).map((vf) => ({
     id: vf.id,
     planeId: vf.planeId,
-    label: `${vf.label} [VOICE · ${vf.severity.toUpperCase()}]`,
+    label: `${vf.label} [${vf.category === "photo-detection" ? "PHOTO" : "VOICE"} · ${vf.severity.toUpperCase()}]`,
     detail: vf.detail,
     showAt: 0,
     confidence: vf.confidence,

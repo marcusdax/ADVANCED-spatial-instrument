@@ -16,6 +16,7 @@ import {
   type StormReport,
   type StormReportKind,
 } from "./src/field/openData";
+import { normalizeRoboflowDetections, parseModelList, type DamageDetection } from "./src/field/vision";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
@@ -939,7 +940,7 @@ async function startServer() {
                 filename,
                 rawText: String(parsed.rawText || "").slice(0, 2000),
                 structuredFields,
-                confidence: Math.max(0.5, Math.min(0.99, Number(parsed.confidence) || 0.86)),
+                confidence: Math.max(0, Math.min(1, Number(parsed.confidence) || 0)), // 0 = model gave no confidence
                 sha256: "",
                 sourceEngine: "masternex_qwen_vl",
                 extractedAt: new Date().toISOString(),
@@ -1010,7 +1011,7 @@ async function startServer() {
           filename,
           rawText: String(parsed.rawText || "").slice(0, 2000),
           structuredFields,
-          confidence: Math.max(0.5, Math.min(0.99, Number(parsed.confidence) || 0.88)),
+          confidence: Math.max(0, Math.min(1, Number(parsed.confidence) || 0)), // 0 = model gave no confidence
           sha256: "",
           sourceEngine: "gemini_vision",
           extractedAt: new Date().toISOString(),
@@ -1448,6 +1449,51 @@ async function startServer() {
       source: "NOAA Storm Prediction Center (preliminary, filtered local storm reports)",
       sourceUrl: "https://www.spc.noaa.gov/climo/reports/",
       caveat: "Preliminary reports are point observations; absence of a report does not prove no hail fell.",
+    });
+  });
+
+  // Roof-damage detection via Roboflow hosted inference. Results are suggestions the
+  // operator must accept one by one; the API key stays server-side.
+  app.post("/api/vision/roof-damage", async (req: Request, res: Response) => {
+    const apiKey = process.env.ROBOFLOW_API_KEY?.trim();
+    if (!apiKey) {
+      res.status(503).json({ error: "Damage detection is not configured (ROBOFLOW_API_KEY is not set on the server)." });
+      return;
+    }
+    const body = (req.body ?? {}) as { imageBase64?: string; minConfidence?: number };
+    const b64 = (typeof body.imageBase64 === "string" ? body.imageBase64 : "").replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, "");
+    if (b64.length < 64 || b64.length > 8_000_000) {
+      res.status(400).json({ error: "Provide a photo under 6 MB." });
+      return;
+    }
+    const minConfidence = Math.max(0.2, Math.min(0.9, Number(body.minConfidence) || 0.4));
+    const models = parseModelList(process.env.ROBOFLOW_DAMAGE_MODELS);
+    const host = (process.env.ROBOFLOW_API_URL?.trim() || "https://serverless.roboflow.com").replace(/\/+$/, "");
+    const results = await Promise.all(
+      models.map(async (modelId) => {
+        try {
+          const url = `${host}/${modelId}?api_key=${encodeURIComponent(apiKey)}&confidence=${Math.round(minConfidence * 100)}&overlap=30`;
+          const resp = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: b64,
+            signal: AbortSignal.timeout(20000),
+          });
+          if (!resp.ok) return { modelId, ok: false, error: `HTTP ${resp.status}`, detections: [] as DamageDetection[] };
+          const json = (await resp.json()) as Parameters<typeof normalizeRoboflowDetections>[0];
+          return { modelId, ok: true, error: "", detections: normalizeRoboflowDetections(json, modelId, minConfidence) };
+        } catch (err) {
+          return { modelId, ok: false, error: err instanceof Error ? err.message.slice(0, 120) : "request failed", detections: [] as DamageDetection[] };
+        }
+      }),
+    );
+    const anyOk = results.some((r) => r.ok);
+    res.status(anyOk ? 200 : 502).json({
+      models: results.map(({ modelId, ok, error }) => ({ modelId, ok, error })),
+      detections: results.flatMap((r) => r.detections).sort((a, b) => b.confidence - a.confidence),
+      minConfidence,
+      engine: "Roboflow hosted inference",
+      caveat: "Model suggestions only. Confirm each mark on the roof; public models miss real damage and flag look-alikes.",
     });
   });
 

@@ -76,6 +76,7 @@ import { stormNote,
   type StageViewMode,
   type ViewId,
 } from "@/field/model";
+import { extractDocumentWithVisionOcr, ocrLabelOf } from "@/field/edgeAi";
 import type { BuildingFootprint, StormReport } from "@/field/openData";
 import { summarizeStorm } from "@/field/openData";
 import { useField } from "@/field/store";
@@ -921,6 +922,34 @@ function Survey({
   const [fpW, setFpW] = useState("");
   const [fpD, setFpD] = useState("");
   const geoSource = geometrySource(job, walk);
+  const [ocrBusy, setOcrBusy] = useState(false);
+  const [ocrNote, setOcrNote] = useState("");
+  const readLabelFromPhoto = async () => {
+    const photo = (walk.photos ?? [])[(walk.photos ?? []).length - 1];
+    if (!photo) return;
+    setOcrBusy(true);
+    setOcrNote("");
+    try {
+      const doc = await extractDocumentWithVisionOcr({
+        imageDataUrl: photo.dataUrl,
+        filename: photo.filename,
+        docType: "shingle_wrapper",
+        job,
+        online: field.online,
+        masternexEndpointUrl: field.integrationSettings.masternexEndpointUrl,
+        masternexModelId: field.integrationSettings.masternexModelId,
+      });
+      const label = ocrLabelOf(doc);
+      if (label) {
+        setLabelDraft(label);
+        setOcrNote(`Read via ${doc.sourceEngine.replace(/_/g, " ")}${doc.confidence ? ` (${Math.round(doc.confidence * 100)}%)` : ""}. Check it against the wrapper before confirming.`);
+      } else setOcrNote("No label text found in that photo. Type it instead.");
+    } catch (err) {
+      setOcrNote(err instanceof Error ? err.message : "Could not read the photo.");
+    } finally {
+      setOcrBusy(false);
+    }
+  };
   const [osmBusy, setOsmBusy] = useState(false);
   const [osmMsg, setOsmMsg] = useState("");
   const [stormDate, setStormDate] = useState(walk.stormCheck?.date ?? "");
@@ -1287,8 +1316,8 @@ function Survey({
                 sha256,
                 pitchDeg: thumb.pitchDeg,
                 bearingDeg: thumb.bearingDeg,
-                lat: fix.mode === "gnss" ? (fix.lat ?? job.lat) : job.lat,
-                lon: fix.mode === "gnss" ? (fix.lon ?? job.lon) : job.lon,
+                lat: realCoords?.lat ?? null,
+                lon: realCoords?.lon ?? null,
                 planeId: field.selectedPlane,
               };
               if (sealed) {
@@ -1374,14 +1403,26 @@ function Survey({
                   className="mt-1 min-h-11 w-full border border-line-strong bg-paper px-3 text-base"
                 />
               </label>
-              <button
-                type="button"
-                disabled={!labelDraft.trim()}
-                className="mt-2 min-h-11 w-full border border-line-strong px-3 text-sm disabled:opacity-40"
-                onClick={confirmLabelAction}
-              >
-                Confirm label
-              </button>
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={ocrBusy || (walk.photos ?? []).length === 0}
+                  className="min-h-11 w-full border border-line-strong px-3 text-sm disabled:opacity-40"
+                  onClick={() => void readLabelFromPhoto()}
+                  title="Reads text from the most recent site photo; you confirm or edit it"
+                >
+                  {ocrBusy ? "Reading…" : "Read from last photo"}
+                </button>
+                <button
+                  type="button"
+                  disabled={!labelDraft.trim()}
+                  className="min-h-11 w-full border border-line-strong px-3 text-sm disabled:opacity-40"
+                  onClick={confirmLabelAction}
+                >
+                  Confirm label
+                </button>
+              </div>
+              {ocrNote && <p className="mt-1 text-xs text-sage">{ocrNote}</p>}
             </>
           )}
           {!walk.ocrConfirmed && !job.isCustom && (
@@ -1762,6 +1803,8 @@ function Survey({
         fix={fix}
         sealed={sealed}
         selectedPlane={field.selectedPlane}
+        online={field.online}
+        onAcceptFindings={field.attachVoiceFindings}
         onAddPhoto={field.addPhoto}
         onAppendSealedPhoto={async (photo) => {
           await field.appendPhotoToSealedPacket(photo);
