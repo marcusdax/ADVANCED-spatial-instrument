@@ -14,22 +14,25 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
+      # Capacitor CLI 9 requires Node.js >= 24
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
-          node-version: "22"
+          node-version: "24"
+          cache: npm
 
-      - name: Setup Java 17 (Temurin)
-        uses: actions/setup-java@v4
+      # Capacitor 9 Android template compiles with Java 21
+      - name: Setup Java 21 (Temurin)
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
 
       - name: Install dependencies & build web bundle
         run: |
-          npm install --no-audit --no-fund
+          npm ci --no-audit --no-fund
           npm run typecheck
           npm run build
 
@@ -67,12 +70,13 @@ jobs:
           ls -lh release-artifacts/fieldwright-spatial-instrument-v1.0.0.apk
 
       - name: Upload workflow artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: fieldwright-spatial-instrument-apk
           path: release-artifacts/fieldwright-spatial-instrument-v1.0.0.apk
 
       - name: Publish public GitHub Release with APK
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
