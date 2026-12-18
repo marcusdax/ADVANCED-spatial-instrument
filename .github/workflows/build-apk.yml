@@ -57,11 +57,21 @@ jobs:
           '
           npx cap sync android
 
+      # Cache Gradle dependencies so builds don't re-download everything from
+      # Maven Central (which rate-limits shared runner IPs with HTTP 429).
+      - name: Setup Gradle (dependency cache)
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Build Android APK
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          for attempt in 1 2 3; do
+            if ./gradlew assembleDebug --no-daemon; then exit 0; fi
+            echo "Gradle build attempt $attempt failed; retrying in $((attempt * 45))s (Maven Central rate limits)"
+            sleep $((attempt * 45))
+          done
+          exit 1
 
       - name: Prepare release APK asset
         run: |
