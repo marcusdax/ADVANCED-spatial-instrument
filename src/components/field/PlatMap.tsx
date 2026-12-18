@@ -561,7 +561,7 @@ export function PlatMap({
               }`}
             >
               <Flame className="size-3.5" aria-hidden />
-              <span>Thermal IR</span>
+              <span>Thermal (illus.)</span>
             </button>
           </div>
 
@@ -740,7 +740,7 @@ export function PlatMap({
       {layerMode === "thermal" && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-paper-warm px-3 py-2 text-[11px]">
           <div className="flex items-center gap-2">
-            <span className="eyebrow text-oxblood">Offline Thermal IR · Ironbow ΔT</span>
+            <span className="eyebrow text-oxblood">Thermal (illustrative) · Ironbow ramp</span>
             <span className="stat text-sage">62°F</span>
             <div
               className="h-2.5 w-28 border border-line-strong"
@@ -752,10 +752,8 @@ export function PlatMap({
             />
             <span className="stat text-ink">148°F</span>
           </div>
-          <span className="text-sage">
-            {activeJob.pitchRise < 2
-              ? `${activeJob.code}: Low-slope cooling pocket highlights entrained TPO moisture.`
-              : `${activeJob.code}: Sunlit slope & lifted-seam heat signatures plotted offline.`}
+          <span className="text-oxblood">
+            Illustrative pattern only — generated, not radiometric camera data. Do not use as evidence of moisture or heat loss.
           </span>
         </div>
       )}
@@ -806,9 +804,9 @@ export function PlatMap({
               : tool === "pin"
                 ? "Tap any parcel on the grid to drop a new offline field intake pin."
                 : layerMode === "hybrid"
-                  ? "Offline hybrid aerial ortho + road vector layer cached on device."
+                  ? "Offline schematic basemap (drawn, not aerial imagery)."
                   : layerMode === "thermal"
-                    ? "Thermal IR overlay rendered deterministically over cached parcel coordinates."
+                    ? "Illustrative thermal pattern — not camera data."
                     : "Tap a pin or aerial defect reticle to inspect, or drag to pan."}
         </span>
         <span className="stat">{zoom.toFixed(1)}×</span>

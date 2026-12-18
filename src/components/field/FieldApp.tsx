@@ -67,6 +67,9 @@ import {
   rig,
   takeoff,
   tierName,
+  geometrySource,
+  GEOMETRY_SOURCE_LABEL,
+  materialLabel,
   type Fix,
   type Job,
   type StageViewMode,
@@ -719,7 +722,7 @@ function Ground({
                     className="flex w-full min-h-11 flex-col items-start gap-1 px-3 py-3 text-left"
                   >
                     <span className="flex w-full items-baseline justify-between gap-3">
-                      <span className="stat text-xs">{job.code}{job.isCustom ? " · FIELD" : ""}</span>
+                      <span className="stat text-xs">{job.code}{job.isCustom ? " · FIELD" : " · DEMO"}</span>
                       <span className="stat text-sm">{money(job.pay)}</span>
                     </span>
                     <span className="wordmark text-lg">{job.family}</span>
@@ -757,7 +760,7 @@ function Ground({
               <span>Download APK (.apk)</span>
             </a>
             <a
-              href="https://github.com/marcusdax/fieldwright-spatial-instrument/releases/download/v1.0.0-android/fieldwright-spatial-instrument-v1.0.0.apk"
+              href="https://github.com/marcusdax/ADVANCED-spatial-instrument/releases/download/v1.0.0-android/fieldwright-spatial-instrument-v1.0.0.apk"
               target="_blank"
               rel="noreferrer"
               className="inline-flex min-h-11 items-center justify-center border border-line-strong bg-paper px-3 text-xs text-ink"
@@ -813,6 +816,24 @@ function Survey({
   const head = HEADS.find((item) => item.id === field.head) ?? HEADS[0]!;
   const [walking, setWalking] = useState(false);
   const [eave, setEave] = useState("");
+  const [labelDraft, setLabelDraft] = useState("");
+  const [fpW, setFpW] = useState("");
+  const [fpD, setFpD] = useState("");
+  const geoSource = geometrySource(job, walk);
+  const focusField = (id: string) => {
+    const el = typeof document !== "undefined" ? document.getElementById(id) : null;
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      (el as HTMLInputElement).focus?.();
+    }
+  };
+  const confirmLabelAction = () => {
+    if (job.isCustom) {
+      if (!field.confirmLabel(labelDraft)) focusField("material-label");
+    } else {
+      field.confirmLabel();
+    }
+  };
   const [photoDrawerOpen, setPhotoDrawerOpen] = useState(false);
   const [wakeActive, setWakeActive] = useState(false);
   const [battery, setBattery] = useState<BatteryGuardState | null>(null);
@@ -882,7 +903,8 @@ function Survey({
     grant: field.grantConsent,
     frame: field.addFrame,
     merge: field.mergeTopology,
-    label: field.confirmLabel,
+    label: confirmLabelAction,
+    geometry: () => focusField("footprint-w"),
     scale: () => field.acceptScale(Number(eave) || job.storyFt),
     site: () => lockSite(field.setFix),
     seal: () => {
@@ -1043,12 +1065,19 @@ function Survey({
                   ? "Splats sit on the deterioration mask."
                   : "Plane graph is the working surface."}
         </p>
+        <p className="text-xs text-review">
+          Reference overlay: these heads are planned adapters and do not run on this device yet. Planes and findings shown on
+          {job.isCustom ? " field-intake jobs come only from your photos, voice notes and prompts." : " demo jobs come from the sample book."}
+        </p>
 
         <div className="grid grid-cols-2 gap-px border border-line bg-line sm:grid-cols-4">
           <Stat label="Pitch" value={`${sheet.pitchLabel} · ${sheet.pitchDeg.toFixed(1)}°`} />
-          <Stat label={sheet.calibrated ? "Squares" : "Squares, provisional"} value={sheet.squares.toFixed(2)} />
-          <Stat label="Infer" value={`${live.inferMs} ms`} />
-          <Stat label="Capture" value={`${live.captureFps} fps`} />
+          <Stat
+            label={sheet.geometry === "field-measured" && sheet.calibrated ? "Squares" : sheet.geometry === "demo" ? "Squares, demo" : "Squares, estimated"}
+            value={sheet.squares.toFixed(2)}
+          />
+          <Stat label="Infer budget (modelled)" value={`${live.inferMs} ms`} />
+          <Stat label="Capture budget (modelled)" value={`${live.captureFps} fps`} />
         </div>
 
         <PhoneCameraRig
@@ -1121,7 +1150,10 @@ function Survey({
           {!sealed && open.length > 0 && walk.frames >= job.frameTarget && (
             <p className="mt-2 text-sm text-sage">Still open: {nextBlockers(gateList).join(", ")}.</p>
           )}
-          <p className="mt-3 text-xs text-sage">Tier {tierName(sealed, consented, walk.frames)}.</p>
+          <p className="mt-3 text-xs text-sage">Tier {tierName(sealed, consented, walk.frames, geoSource)}.</p>
+          <p className={`mt-1 text-xs ${geoSource === "field-measured" ? "text-verified" : "text-review"}`}>
+            Geometry: {GEOMETRY_SOURCE_LABEL[geoSource]}.
+          </p>
         </section>
 
         <section className="border border-line px-3">
@@ -1141,13 +1173,80 @@ function Survey({
         <section className="border border-line p-3">
           <p className="eyebrow">Corrections &amp; field notes</p>
           <p className="mt-2 text-sm">
-            Reader: <span className="stat">{walk.ocrConfirmed ? job.truthLabel : job.misread}</span>
+            Label: <span className="stat">{materialLabel(job, walk)}</span>
           </p>
-          {!walk.ocrConfirmed && (
-            <button type="button" className="mt-2 min-h-11 w-full border border-line-strong px-3 text-sm" onClick={field.confirmLabel}>
-              Correct to {job.truthLabel}
+          {!walk.ocrConfirmed && job.isCustom && (
+            <>
+              <label className="mt-2 block text-sm" htmlFor="material-label">
+                Material label, as read on the wrapper or photo
+                <input
+                  id="material-label"
+                  value={labelDraft}
+                  maxLength={120}
+                  onChange={(event) => setLabelDraft(event.target.value)}
+                  placeholder="e.g. Owens Corning Duration"
+                  className="mt-1 min-h-11 w-full border border-line-strong bg-paper px-3 text-base"
+                />
+              </label>
+              <button
+                type="button"
+                disabled={!labelDraft.trim()}
+                className="mt-2 min-h-11 w-full border border-line-strong px-3 text-sm disabled:opacity-40"
+                onClick={confirmLabelAction}
+              >
+                Confirm label
+              </button>
+            </>
+          )}
+          {!walk.ocrConfirmed && !job.isCustom && (
+            <button type="button" className="mt-2 min-h-11 w-full border border-line-strong px-3 text-sm" onClick={confirmLabelAction}>
+              Correct to {job.truthLabel} (demo)
             </button>
           )}
+          <fieldset className="mt-3">
+            <legend className="text-sm">Measured roof footprint, feet</legend>
+            <div className="mt-1 grid grid-cols-2 gap-2">
+              <input
+                id="footprint-w"
+                inputMode="decimal"
+                aria-label="Footprint width, feet"
+                value={fpW}
+                placeholder={walk.measuredFootprint ? String(walk.measuredFootprint.w) : "Width"}
+                onChange={(event) => setFpW(event.target.value)}
+                className="min-h-11 w-full border border-line-strong bg-paper px-3 text-base"
+              />
+              <input
+                id="footprint-d"
+                inputMode="decimal"
+                aria-label="Footprint depth, feet"
+                value={fpD}
+                placeholder={walk.measuredFootprint ? String(walk.measuredFootprint.d) : "Depth"}
+                onChange={(event) => setFpD(event.target.value)}
+                className="min-h-11 w-full border border-line-strong bg-paper px-3 text-base"
+              />
+            </div>
+            <button
+              type="button"
+              disabled={!(Number(fpW) >= 4 && Number(fpD) >= 4)}
+              className="mt-2 min-h-11 w-full border border-line-strong px-3 text-sm disabled:opacity-40"
+              onClick={() => {
+                field.setMeasuredFootprint({ w: Number(fpW), d: Number(fpD) });
+                setFpW("");
+                setFpD("");
+              }}
+            >
+              {walk.measuredFootprint
+                ? `Footprint ${walk.measuredFootprint.w} × ${walk.measuredFootprint.d} ft · update`
+                : "Save measured footprint"}
+            </button>
+            {geoSource !== "field-measured" && (
+              <p className="mt-1 text-xs text-sage">
+                {job.isCustom
+                  ? `Until measured, areas use a ${job.footprint.w} × ${job.footprint.d} ft placeholder and cannot be sealed.`
+                  : "Demo job: areas come from the sample book."}
+              </p>
+            )}
+          </fieldset>
           <label className="mt-3 block text-sm" htmlFor="eave">
             Eave reference, feet
             <input
@@ -1162,6 +1261,7 @@ function Survey({
           <button
             type="button"
             className="mt-2 min-h-11 w-full border border-line-strong px-3 text-sm"
+            disabled={!eave.trim() && !(job.storyFt > 2)}
             onClick={() => field.acceptScale(Number(eave) || job.storyFt)}
           >
             {walk.scaleFt == null ? "Lock scale" : `Scale locked at ${walk.scaleFt.toFixed(1)} ft`}
@@ -1208,9 +1308,9 @@ function Survey({
                   >
                     <span>
                       <span className="block text-sm">{plane.name}</span>
-                      <span className="text-xs text-sage">{plane.locked ? `${plane.areaSqFt} sq ft nominal` : "Not locked"}</span>
+                      <span className="text-xs text-sage">{plane.locked ? `${plane.areaSqFt} sq ft ${geoSource === "field-measured" ? "from measured footprint" : geoSource === "demo" ? "demo" : "placeholder"}` : "Not locked"}</span>
                     </span>
-                    <span className="stat text-xs">{plane.confidence.toFixed(2)}</span>
+                    <span className="stat text-xs" title="Progress score from keyframe count, not a model confidence">{plane.confidence.toFixed(2)} prog.</span>
                   </button>
                 </li>
               ))}
@@ -1458,6 +1558,7 @@ function primaryAction(input: {
   frame: () => void;
   merge: () => void;
   label: () => void;
+  geometry: () => void;
   scale: () => void;
   site: () => void;
   seal: () => void;
@@ -1470,6 +1571,7 @@ function primaryAction(input: {
   }
   if (input.openIds.includes("topo")) return { label: "Run ST-CoMerge", disabled: false, run: input.merge };
   if (input.openIds.includes("label")) return { label: "Confirm label", disabled: false, run: input.label };
+  if (input.openIds.includes("geometry")) return { label: "Enter measured footprint", disabled: false, run: input.geometry };
   if (input.openIds.includes("scale")) return { label: `Accept ${input.storyFt.toFixed(1)} ft eave`, disabled: false, run: input.scale };
   if (input.openIds.includes("site")) return { label: "Lock site", disabled: false, run: input.site };
   if (input.openIds.length > 0) return { label: "Keep walking", disabled: true, run: input.frame };

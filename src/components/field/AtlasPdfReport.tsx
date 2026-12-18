@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { jsPDF } from "jspdf";
 import { CheckCircle2, Eye, EyeOff, FileDown, Mail, Printer } from "lucide-react";
-import {
+import { GEOMETRY_SOURCE_LABEL, materialLabel,
   buildScopeSchedule,
   feet,
   liveFindings,
@@ -74,7 +74,7 @@ export function generateInspectionPdf(input: {
   const extractedDocs = walk.extractedDocs ?? [];
   const photos = walk.photos ?? [];
   const estMaterial = sheet.orderSquares * unitCostPerSquare;
-  const labelText = walk.ocrConfirmed ? job.truthLabel : `${job.misread} (unconfirmed)`;
+  const labelText = materialLabel(job, walk);
   const lat = fix.mode === "gnss" && fix.lat != null ? fix.lat : job.lat;
   const lon = fix.mode === "gnss" && fix.lon != null ? fix.lon : job.lon;
 
@@ -220,6 +220,7 @@ export function generateInspectionPdf(input: {
     ["Ridge Length", feet(sheet.ridgeLf), "Hip Length", feet(sheet.hipLf)],
     ["Eave Length", feet(sheet.eaveLf), "Eave Scale Datum", walk.scaleFt != null ? `${walk.scaleFt.toFixed(1)} ft locked` : `${job.storyFt.toFixed(1)} ft nominal`],
     ["Installed Rate", `${money(unitCostPerSquare)} / square`, "Storm Note", job.storm],
+    ["Geometry Source", GEOMETRY_SOURCE_LABEL[sheet.geometry], "Condition Scores", "Rule-of-thumb estimates"],
   ];
 
   specRows.forEach(([k1, v1, k2, v2]) => {
@@ -540,7 +541,7 @@ export function AtlasPdfReportPanel({
   const [clientName, setClientName] = useState("");
   const [inspectorName, setInspectorName] = useState(profile.inspectorName || defaultInspector);
   const [summaryNotes, setSummaryNotes] = useState(walk.fieldNotes ?? "");
-  const [recipientEmail, setRecipientEmail] = useState(profile.companyEmail || profile.replyToEmail || "desk@auctum.atlas");
+  const [recipientEmail, setRecipientEmail] = useState(profile.companyEmail || profile.replyToEmail || "");
   const [includePhotos, setIncludePhotos] = useState(true);
   const [includeChain, setIncludeChain] = useState(true);
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -774,7 +775,7 @@ export function AtlasPdfReportPanel({
                 {profile.licenseId ? ` · ${profile.licenseId}` : ""}
               </p>
               <p className="mt-0.5 text-[#526055]">
-                {job.roofClass} · {walk.ocrConfirmed ? job.truthLabel : `${job.misread} (unconfirmed)`}
+                {job.roofClass} · {materialLabel(job, walk)}
               </p>
             </div>
           </div>
@@ -787,6 +788,7 @@ export function AtlasPdfReportPanel({
               <div className="bg-white p-2.5">
                 <p className="font-mono text-[10px] text-[#526055]">NET ROOF AREA</p>
                 <p className="stat mt-1 text-base font-semibold">{Math.round(sheet.areaSqFt).toLocaleString()} sq ft</p>
+                <p className="mt-0.5 text-[10px] text-[#8c2f22]">{GEOMETRY_SOURCE_LABEL[sheet.geometry]}</p>
               </div>
               <div className="bg-white p-2.5">
                 <p className="font-mono text-[10px] text-[#526055]">ORDER (+{Math.round(sheet.waste * 100)}% WASTE)</p>

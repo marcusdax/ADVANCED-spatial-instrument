@@ -342,10 +342,13 @@ export function GateCalibrationRadar({
   return (
     <div className="border border-line p-3" data-walking={walking ? "true" : "false"}>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <p className="eyebrow">Calibration radar</p>
+        <div>
+          <p className="eyebrow">Calibration radar</p>
+          <p className="text-[10px] text-review">NORM, SHARP and THERM are modelled from keyframe count and device class, not measured.</p>
+        </div>
         <div className="flex items-baseline gap-2">
           <span className={`stat text-[11px] font-medium ${walking ? "text-teal" : "text-sage"}`}>
-            {walking ? `● LIVE SWEEP (${frames}/${frameTarget})` : "● TELEMETRY IDLE"}
+            {walking ? `● WALK IN PROGRESS (${frames}/${frameTarget})` : "● IDLE"}
           </span>
           <p className="stat text-xs text-sage">
             {passingCount}/{axes.length} at gate
@@ -432,7 +435,10 @@ export function CaptureThermalCurve({
   return (
     <div className="border border-line p-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <p className="eyebrow">Thermal &amp; latency vs stride</p>
+        <div>
+          <p className="eyebrow">Thermal &amp; latency vs stride · modelled</p>
+          <p className="text-[10px] text-review">Planning budget from model constants, not device telemetry. No on-device head runs.</p>
+        </div>
         <p className="stat text-xs text-sage">
           {headLabel} · {delLabel}
         </p>
@@ -623,7 +629,7 @@ export function PortfolioHealthChart({
       <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-line pb-2">
         <p className="eyebrow">Portfolio condition &amp; CapEx distribution</p>
         <p className="stat text-xs text-sage">
-          Roof · Drainage · Facade (0–100) vs. reserve scale
+          Roof · Drainage · Facade (0–100, rule-of-thumb estimates) vs. reserve scale
         </p>
       </div>
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { DroneOrthoLayer } from "@/field/geotiff";
-import { effectivePitchDeg, riseOverTwelveLabel, type HeadId, type Job, type LiveFinding, type LivePlane, type StageViewMode, type Walk } from "@/field/model";
+import { materialLabel, effectivePitchDeg, riseOverTwelveLabel, type HeadId, type Job, type LiveFinding, type LivePlane, type StageViewMode, type Walk } from "@/field/model";
 import { useField } from "@/field/store";
 import { Sparkles, Upload } from "lucide-react";
 
@@ -238,7 +238,7 @@ export function RoofStage({
       ctx.fillText(plate, 16, 24);
       ctx.fillText(`${job.code} · ${walk.frames}/${job.frameTarget} KF`, 16, cssH - 16);
 
-      const label = walk.ocrConfirmed ? job.truthLabel : job.misread;
+      const label = materialLabel(job, walk);
       if (head === "ocr" || walk.frames > 0) {
         const tw = Math.min(cssW - 32, ctx.measureText(label).width + 16);
         ctx.fillStyle = WARM;
@@ -480,7 +480,7 @@ export function RoofStage({
       ctx.fillText(plate, 16, 24);
       ctx.fillText(`${job.code} · ${walk.frames}/${job.frameTarget} KF`, 16, cssH - 16);
 
-      const label = walk.ocrConfirmed ? job.truthLabel : job.misread;
+      const label = materialLabel(job, walk);
       if (head === "ocr" || walk.frames > 0) {
         const tw = Math.min(cssW - 32, ctx.measureText(label).width + 16);
         ctx.fillStyle = WARM;

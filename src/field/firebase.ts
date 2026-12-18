@@ -266,7 +266,7 @@ export async function syncPacketToFirestore(
         address: clampStr(packet.address, packetId, 180),
         sealedAt: clampStr(packet.sealedAt, new Date().toISOString(), 40),
         merkle: sanitizeHex64(packet.merkle),
-        tier: clampStr(packet.tier, "Verified by AUCTUM", 64),
+        tier: clampStr(packet.tier, "Operator-sealed · AUCTUM chain", 64),
         squares: Math.max(0, Math.min(5000, Number(packet.squares.toFixed(2)) || 0)),
         areaSqFt: Math.max(0, Math.min(500000, Math.round(packet.areaSqFt) || 0)),
         pitch: clampStr(packet.pitch, "6:12", 24),

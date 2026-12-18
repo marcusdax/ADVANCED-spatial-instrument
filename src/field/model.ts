@@ -74,6 +74,8 @@ export type PropertySystemAssessment = {
   conditionScore: number;
   remainingUsefulLifeYrs: number;
   replacementCostUsd: number;
+  /** How the score was produced. Rule-of-thumb scores are estimates, not inspections. */
+  basis: "rule-of-thumb estimate";
 };
 
 export type DriftBaseline = {
@@ -142,6 +144,31 @@ export type Job = {
   isCustom?: boolean;
 };
 
+/**
+ * Where a job's roof geometry comes from.
+ * - demo: built-in sample book (FW-1841 etc.), illustrative only.
+ * - estimated: a field-intake job whose footprint is a placeholder until measured.
+ * - field-measured: operator entered a measured footprint for this walk.
+ */
+export type GeometrySource = "demo" | "estimated" | "field-measured";
+
+export function geometrySource(job: Job, walk: Walk): GeometrySource {
+  if (walk.measuredFootprint && walk.measuredFootprint.w > 0 && walk.measuredFootprint.d > 0) return "field-measured";
+  return job.isCustom ? "estimated" : "demo";
+}
+
+export const GEOMETRY_SOURCE_LABEL: Record<GeometrySource, string> = {
+  demo: "Demo sample — illustrative, not a field record",
+  estimated: "Estimated placeholder — not measured",
+  "field-measured": "Field-measured footprint",
+};
+
+/** Material label as it should be shown or reported: never an invented label. */
+export function materialLabel(job: Job, walk: Walk): string {
+  if (walk.ocrConfirmed && job.truthLabel.trim()) return job.truthLabel;
+  return job.misread.trim() ? `${job.misread} (unconfirmed)` : "No label confirmed";
+}
+
 export type PropertyAsset = Job & {
   apn?: string;
   propertyType: "residential" | "commercial" | "industrial" | "multifamily";
@@ -176,6 +203,8 @@ export type Walk = {
   extractedDocs?: ExtractedDocument[];
   driftBaseline?: DriftBaseline | null;
   depthRelief?: DepthReliefAnalysis | null;
+  /** Operator-measured roof footprint (ft). Replaces the placeholder footprint in takeoff. */
+  measuredFootprint?: { w: number; d: number } | null;
   propertyMeta?: {
     apn?: string;
     propertyType?: PropertyAsset["propertyType"];
@@ -212,6 +241,7 @@ export type Takeoff = {
   pitchDeg: number;
   pitchLabel: string;
   material: string;
+  geometry: GeometrySource;
 };
 
 export type Rig = {
@@ -261,8 +291,8 @@ export const STORM_SWATHS: {
   ry: number;
   rot: number;
 }[] = [
-  { id: "ew14-core", label: "EW-14 Core · 1.25 in hail", severity: "severe", cx: 0.36, cy: 0.43, rx: 0.22, ry: 0.14, rot: -0.35 },
-  { id: "ew14-outer", label: "EW-14 Swath · 0.75 in / 58 kt", severity: "moderate", cx: 0.52, cy: 0.5, rx: 0.44, ry: 0.28, rot: -0.3 },
+  { id: "ew14-core", label: "Demo swath EW-14 Core · illustrative", severity: "severe", cx: 0.36, cy: 0.43, rx: 0.22, ry: 0.14, rot: -0.35 },
+  { id: "ew14-outer", label: "Demo swath EW-14 · illustrative", severity: "moderate", cx: 0.52, cy: 0.5, rx: 0.44, ry: 0.28, rot: -0.3 },
 ];
 
 export const JOBS: Job[] = [
@@ -505,6 +535,7 @@ export function toPropertyAsset(job: Job, walk: Walk, unitCostPerSquare = 145): 
         conditionScore: roofCondition,
         remainingUsefulLifeYrs: roofCondition >= 75 ? 14 : roofCondition >= 55 ? 6 : 2,
         replacementCostUsd: roofCapex,
+        basis: "rule-of-thumb estimate",
       },
       {
         id: `${job.id}-drainage`,
@@ -513,6 +544,7 @@ export function toPropertyAsset(job: Job, walk: Walk, unitCostPerSquare = 145): 
         conditionScore: job.pitchRise < 2 ? 58 : 82,
         remainingUsefulLifeYrs: job.pitchRise < 2 ? 5 : 12,
         replacementCostUsd: isCommercial ? 6800 : 2400,
+        basis: "rule-of-thumb estimate",
       },
       {
         id: `${job.id}-facade`,
@@ -521,6 +553,7 @@ export function toPropertyAsset(job: Job, walk: Walk, unitCostPerSquare = 145): 
         conditionScore: Math.max(40, Math.round(92 - Math.abs(walk.plumb) * 12)),
         remainingUsefulLifeYrs: 16,
         replacementCostUsd: isCommercial ? 14500 : 5200,
+        basis: "rule-of-thumb estimate",
       },
     ],
   };
@@ -593,11 +626,11 @@ export function buildCustomJob(input: {
     code,
     family: "Offline field intake",
     address: input.address.trim() || `Field Pin ${code}`,
-    place: "Offline Sector · Euless",
+    place: "Field intake",
     lat,
     lon,
-    pay: isDeck ? 172 : isMetal ? 210 : isTile ? 240 : rise >= 7 ? 154 : 138,
-    distanceMi: 0.4,
+    pay: 0,
+    distanceMi: 0,
     roofClass,
     pitchLabel,
     pitchRise: rise,
@@ -611,28 +644,19 @@ export function buildCustomJob(input: {
     storyFt: input.storyFt,
     needsMerge: false,
     frameTarget: 6,
-    misread: isDeck ? "Firestone UltraPly" : isMetal ? "Berridge 24-gauge" : isTile ? "Monier Lifetile" : "CertainTeed Landmark",
-    truthLabel: isDeck ? "Firestone UltraPly TPO 60" : isMetal ? "Standing Seam Galvalume 24-ga" : isTile ? "Monier Spanish Concrete Tile" : "CertainTeed Landmark Pro",
+    // No label is read until the operator enters it from the wrapper, label or photo.
+    misread: "",
+    truthLabel: "",
     footprint: { w, d },
     ridgeInset: input.roofArchetype === "hip" ? 10 : 0,
-    storm: "Logged offline in field queue · pending cellular relay",
+    storm: "No storm data linked to this job",
     map: { x: Math.max(0.08, Math.min(0.92, input.mapX)), y: Math.max(0.1, Math.min(0.88, input.mapY)) },
-    structure: "Field intake logged from phone sight.",
+    structure: "Not assessed",
     hazards: rise >= 7 ? ["Steep-slope harness advisory", "Verify perimeter drop before climb"] : ["Field intake — confirm drop & ladder footing"],
     isCustom: true,
     planes,
-    findings: [
-      {
-        id: `${id}-f1`,
-        planeId: planes[0]!.id,
-        label: isDeck ? "Seam stress zone" : isMetal ? "Concealed clip thermal slip" : isTile ? "Cracked tile / slipped mortar" : "Field impact mark",
-        detail: "Flagged during offline mobile sweep. Ready for SAM 2 boundary prompt.",
-        showAt: 3,
-        confidence: 0.84,
-        u: 0.48,
-        v: 0.45,
-      },
-    ],
+    // Findings come only from the operator (photos, voice, prompts); none are pre-seeded.
+    findings: [],
   };
 }
 
@@ -656,6 +680,9 @@ export function effectivePitchDeg(job: Job, walk: Walk): number {
 }
 
 export function livePlanes(job: Job, walk: Walk): LivePlane[] {
+  const mf = walk.measuredFootprint;
+  const fp = job.footprint;
+  const areaFactor = mf && mf.w > 0 && mf.d > 0 && fp.w > 0 && fp.d > 0 ? (mf.w * mf.d) / (fp.w * fp.d) : 1;
   return job.planes
     .filter((p) => !(p.ambiguous && walk.merged))
     .map((p) => {
@@ -668,7 +695,13 @@ export function livePlanes(job: Job, walk: Walk): LivePlane[] {
       if (p.id === "e" && job.needsMerge && !walk.merged && walk.frames >= 4) confidence = 0.55;
       const prompted = walk.sam.some((s) => s.planeId === p.id);
       if (prompted && locked) confidence = Math.min(0.98, confidence + 0.04);
-      return { ...p, locked, confidence, visible: walk.frames >= Math.max(1, p.lockAt - 1) || walk.frames >= 1 };
+      return {
+        ...p,
+        areaSqFt: Math.round(p.areaSqFt * areaFactor),
+        locked,
+        confidence,
+        visible: walk.frames >= Math.max(1, p.lockAt - 1) || walk.frames >= 1,
+      };
     });
 }
 
@@ -703,6 +736,10 @@ export function takeoff(job: Job, walk: Walk, wasteOverride: number | null = nul
   const deg = effectivePitchDeg(job, walk);
   const baseDeg = pitchDeg(job);
   const pitchFactor = Math.cos((baseDeg * Math.PI) / 180) / Math.max(0.45, Math.cos((deg * Math.PI) / 180));
+  const mf = walk.measuredFootprint;
+  const fp = job.footprint;
+  const lfFactor = mf && mf.w > 0 && mf.d > 0 && fp.w + fp.d > 0 ? (mf.w + mf.d) / (fp.w + fp.d) : 1;
+  // livePlanes already applies the measured-footprint area factor.
   const area = areaNominal * ratio * ratio * (walk.pitchMeasuredDeg != null ? pitchFactor : 1);
   const squares = area / 100;
   const waste = wasteOverride != null ? wasteOverride : job.waste;
@@ -716,12 +753,13 @@ export function takeoff(job: Job, walk: Walk, wasteOverride: number | null = nul
     orderSquares,
     waste,
     bundles: job.bundlesPerSquare > 0 ? Math.ceil(orderSquares * job.bundlesPerSquare) : null,
-    ridgeLf: job.ridgeLf * ratio,
-    hipLf: job.needsMerge && !walk.merged ? 0 : job.hipLf * ratio,
-    eaveLf: job.eaveLf * ratio,
+    ridgeLf: job.ridgeLf * ratio * lfFactor,
+    hipLf: job.needsMerge && !walk.merged ? 0 : job.hipLf * ratio * lfFactor,
+    eaveLf: job.eaveLf * ratio * lfFactor,
     pitchDeg: deg,
     pitchLabel,
     material: job.material,
+    geometry: geometrySource(job, walk),
   };
 }
 
@@ -819,8 +857,21 @@ export function gates(job: Job, walk: Walk, consented: boolean, fix: Fix): Gate[
     {
       id: "label",
       label: "Label",
-      detail: walk.ocrConfirmed ? job.truthLabel : `Reader offers “${job.misread}”.`,
-      ok: walk.ocrConfirmed,
+      detail: walk.ocrConfirmed && job.truthLabel.trim()
+        ? job.truthLabel
+        : job.misread.trim()
+          ? `Reader offers “${job.misread}”.`
+          : "No label read. Enter the material label from the wrapper or photo.",
+      ok: walk.ocrConfirmed && job.truthLabel.trim().length > 0,
+    },
+    {
+      id: "geometry",
+      label: "Geometry",
+      detail:
+        geometrySource(job, walk) === "estimated"
+          ? "Footprint is a placeholder. Enter the measured footprint before sealing."
+          : GEOMETRY_SOURCE_LABEL[geometrySource(job, walk)],
+      ok: geometrySource(job, walk) !== "estimated",
     },
     {
       id: "scale",
@@ -845,13 +896,13 @@ export function gates(job: Job, walk: Walk, consented: boolean, fix: Fix): Gate[
     {
       id: "normals",
       label: "Normals",
-      detail: `Cross-view consistency ${r.normalConsistency.toFixed(2)}. Gate 0.85.`,
+      detail: `Modelled ${r.normalConsistency.toFixed(2)} from keyframe count (no image-quality model runs). Gate 0.85.`,
       ok: r.normalConsistency >= 0.85,
     },
     {
       id: "blur",
       label: "Sharpness",
-      detail: `Frame quality ${r.blur.toFixed(2)}. Gate 0.75.`,
+      detail: `Modelled ${r.blur.toFixed(2)} from keyframe count (no blur detector runs). Gate 0.75.`,
       ok: r.blur >= 0.75,
     },
   ];
@@ -861,8 +912,8 @@ export function nextBlockers(list: Gate[]): string[] {
   return list.filter((g) => !g.ok).map((g) => g.label);
 }
 
-export function tierName(sealed: boolean, consented: boolean, frames: number): string {
-  if (sealed) return "Verified by AUCTUM";
+export function tierName(sealed: boolean, consented: boolean, frames: number, source?: GeometrySource): string {
+  if (sealed) return source === "demo" ? "Demo packet · not a field record" : "Operator-sealed · AUCTUM chain";
   if (consented && frames > 0) return "Field captured";
   if (consented) return "Consented";
   return "Reported";
@@ -905,19 +956,20 @@ export type UserCompanyProfile = {
   reportDisclaimer: string;
 };
 
+// Empty by default: reports must never print an invented inspector, license, phone or address.
 export const DEFAULT_USER_COMPANY_PROFILE: UserCompanyProfile = {
-  inspectorName: "Fieldwright Certified Inspector",
-  inspectorTitle: "Senior Spatial Roof Surveyor",
-  licenseId: "HAAG-FW-2026",
-  inspectorPhone: "(817) 555-0194",
+  inspectorName: "",
+  inspectorTitle: "",
+  licenseId: "",
+  inspectorPhone: "",
   replyToEmail: "",
-  companyName: "Auctum Fieldwright Associates",
-  companyAddress: "400 Odasi Survey Plaza, Fort Worth, TX 76102",
-  companyPhone: "(817) 555-0100",
-  companyEmail: "desk@auctum.atlas",
-  companyWebsite: "https://auctum.atlas",
+  companyName: "",
+  companyAddress: "",
+  companyPhone: "",
+  companyEmail: "",
+  companyWebsite: "",
   reportDisclaimer:
-    "Observations reflect calibrated field geometry, geotagged site plates, and cryptographic record chains sealed at time of inspection.",
+    "Values marked estimated or demo were not field-measured. Condition scores are rule-of-thumb estimates, not engineering assessments.",
 };
 
 export type IntegrationSettings = {
@@ -934,7 +986,7 @@ export type IntegrationSettings = {
 export const DEFAULT_INTEGRATION_SETTINGS: IntegrationSettings = {
   atlasWorkspaceId: "AUCTUM-DFW-01",
   pairedDeviceTag: "FIELDWRIGHT-HANDSET-01",
-  atlasEndpointUrl: "https://auctum.atlas/api/relay",
+  atlasEndpointUrl: "",
   autoSyncOnOnline: true,
   autoDispatchEmails: true,
   hapticSoundEnabled: true,
@@ -1181,7 +1233,7 @@ export function resolveAutoPopulatedValues(
     "takeoff.ridgeLf": feet(sheet.ridgeLf),
     "takeoff.hipLf": feet(sheet.hipLf),
     "takeoff.eaveLf": feet(sheet.eaveLf),
-    "takeoff.material": ctx.walk.ocrConfirmed ? ctx.job.truthLabel : `${ctx.job.misread} (unconfirmed)`,
+    "takeoff.material": materialLabel(ctx.job, ctx.walk),
     "takeoff.estCost": money(sheet.orderSquares * ctx.unitCostPerSquare),
     "walk.scaleFt": ctx.walk.scaleFt != null ? `${ctx.walk.scaleFt.toFixed(1)} ft` : `${ctx.job.storyFt.toFixed(1)} ft nominal`,
     "walk.plumb": `${ctx.walk.plumb.toFixed(2)} deg`,
@@ -1256,7 +1308,7 @@ export function buildScopeSchedule(
   const safeOrderSq = Math.max(0.5, Number(sheet.orderSquares.toFixed(2)));
   const safeEaveLf = Math.max(10, Math.round(sheet.eaveLf));
   const safeRidgeHipLf = Math.round(sheet.ridgeLf + sheet.hipLf);
-  const materialLabel = walk.ocrConfirmed ? job.truthLabel : `${job.material} (provisional)`;
+  const materialLabel = walk.ocrConfirmed && job.truthLabel.trim() ? job.truthLabel : `${job.material} (provisional)`;
 
   const items: ScopeLineItem[] = [
     {

@@ -8,9 +8,13 @@ import {
   DEFAULT_INTEGRATION_SETTINGS,
   DEFAULT_USER_COMPANY_PROFILE,
   emptyWalk,
+  gates,
+  geometrySource,
   jobById,
   JOBS,
+  nextBlockers,
   takeoff,
+  tierName,
   type CaptureThumb,
   type DelegateId,
   type DepthReliefAnalysis,
@@ -198,8 +202,11 @@ type FieldState = Persisted & {
     yearBuilt?: number;
   }) => void;
   mergeTopology: () => void;
-  confirmLabel: () => void;
+  /** Confirms the material label. Field-intake jobs require the operator-entered label. Returns false if rejected. */
+  confirmLabel: (label?: string) => boolean;
   acceptScale: (feet: number) => void;
+  /** Operator-measured roof footprint in feet; pass null to clear. */
+  setMeasuredFootprint: (dims: { w: number; d: number } | null) => void;
   setPlumb: (deg: number) => void;
   lockClinometerPitch: (deg: number | null, bearingDeg?: number | null) => void;
   setFieldNotes: (notes: string) => void;
@@ -834,18 +841,46 @@ export const useField = create<FieldState>((set, get) => ({
     set({ walks: { ...state.walks, [job.id]: { ...walk, merged: true } }, selectedPlane: "e" });
     persist(get());
   },
-  confirmLabel: () => {
+  confirmLabel: (label) => {
     const state = get();
     const job = jobById(state.activeJobId, state.customJobs);
     const walk = walkOf(state);
-    set({ walks: { ...state.walks, [job.id]: { ...walk, ocrConfirmed: true } } });
+    const entered = (label ?? "").trim().slice(0, 120);
+    if (job.isCustom) {
+      // Never confirm an invented label: field-intake jobs need what the operator actually read.
+      if (!entered) return false;
+      set({
+        customJobs: state.customJobs.map((j) => (j.id === job.id ? { ...j, truthLabel: entered } : j)),
+        walks: { ...state.walks, [job.id]: { ...walk, ocrConfirmed: true } },
+      });
+    } else {
+      if (!job.truthLabel.trim()) return false;
+      set({ walks: { ...state.walks, [job.id]: { ...walk, ocrConfirmed: true } } });
+    }
+    persist(get());
+    return true;
+  },
+  setMeasuredFootprint: (dims) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    const walk = walkOf(state);
+    const valid =
+      dims && Number.isFinite(dims.w) && Number.isFinite(dims.d) && dims.w >= 4 && dims.d >= 4 && dims.w <= 2000 && dims.d <= 2000;
+    set({
+      walks: {
+        ...state.walks,
+        [job.id]: { ...walk, measuredFootprint: valid ? { w: Number(dims.w.toFixed(1)), d: Number(dims.d.toFixed(1)) } : null },
+      },
+    });
     persist(get());
   },
   acceptScale: (feetVal) => {
     const state = get();
     const job = jobById(state.activeJobId, state.customJobs);
     const walk = walkOf(state);
-    const scaleFt = Number.isFinite(feetVal) && feetVal > 2 && feetVal < 80 ? feetVal : job.storyFt;
+    // Reject out-of-range input instead of silently substituting the suggested value.
+    if (!(Number.isFinite(feetVal) && feetVal > 2 && feetVal < 80)) return;
+    const scaleFt = feetVal;
     set({ walks: { ...state.walks, [job.id]: { ...walk, scaleFt } } });
     persist(get());
   },
@@ -927,10 +962,21 @@ export const useField = create<FieldState>((set, get) => ({
     const state = get();
     const job = jobById(state.activeJobId, state.customJobs);
     if (state.packets.some((p) => p.jobId === job.id)) return;
+    {
+      const w0 = walkOf(state);
+      const f0 = state.fixes[job.id] ?? { mode: "none" as const };
+      const blockers = nextBlockers(gates(job, w0, state.consented.includes(job.id), f0));
+      if (blockers.length > 0) {
+        set({ sealError: `Cannot seal yet. Still open: ${blockers.join(", ")}.` });
+        return;
+      }
+    }
     set({ sealing: true, sealError: "" });
     try {
       const walk = walkOf(state);
       const fix = state.fixes[job.id] ?? { mode: "none" as const };
+      const source = geometrySource(job, walk);
+      const tier = tierName(true, true, walk.frames, source);
       const sheet = takeoff(job, walk, state.wasteOverride);
       const at = new Date().toISOString();
       const records: EvidenceRecord[] = [];
@@ -1057,6 +1103,8 @@ export const useField = create<FieldState>((set, get) => ({
           site: fix.mode,
           plumbDeg: Number(walk.plumb.toFixed(2)),
           notesLen: (walk.fieldNotes ?? "").trim().length,
+          geometry: source,
+          measuredFootprintFt: walk.measuredFootprint ? `${walk.measuredFootprint.w}x${walk.measuredFootprint.d}` : "none",
         },
         at,
       );
@@ -1069,7 +1117,7 @@ export const useField = create<FieldState>((set, get) => ({
         cursor,
         "CUSTODY",
         {
-          holder: "on-device sample book",
+          holder: source === "demo" ? "on-device sample book" : "operator device",
           transmitted: state.online,
           offlineSealed: !state.online,
         },
@@ -1080,7 +1128,7 @@ export const useField = create<FieldState>((set, get) => ({
       cursor = await appendRecord(
         cursor,
         "SEAL",
-        { tier: "Verified by AUCTUM", merkle: root.slice(0, 16), demo: true },
+        { tier, merkle: root.slice(0, 16), demo: source === "demo", geometry: source },
         at,
       );
       records.push(cursor);
@@ -1093,7 +1141,7 @@ export const useField = create<FieldState>((set, get) => ({
         sealedAt: at,
         merkle,
         records,
-        tier: "Verified by AUCTUM",
+        tier,
         squares: sheet.squares,
         areaSqFt: sheet.areaSqFt,
         pitch: sheet.pitchLabel,

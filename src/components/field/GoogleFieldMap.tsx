@@ -223,8 +223,8 @@ function MapsInner({
     if (!thermalOn || !map || !mapsLib || !coreLib) return;
 
     const thermalLayer = new mapsLib.ImageMapType({
-      name: "Thermal IR Overlay",
-      alt: "Roof surface thermal delta & moisture signature",
+      name: "Illustrative thermal overlay",
+      alt: "Illustrative thermal pattern, not radiometric data",
       tileSize: new coreLib.Size(256, 256),
       maxZoom: 21,
       minZoom: 4,
@@ -430,7 +430,7 @@ function MapsInner({
               }`}
             >
               <Flame className="size-3.5" aria-hidden />
-              <span>Thermal IR</span>
+              <span>Thermal (illus.)</span>
             </button>
           </div>
 
@@ -482,7 +482,7 @@ function MapsInner({
           className="h-full w-full"
           defaultCenter={{ lat: activeJob.lat, lng: activeJob.lon }}
           defaultZoom={radarOn ? 9 : 15}
-          mapId="DEMO_MAP_ID"
+          mapId={import.meta.env.VITE_GOOGLE_MAPS_MAP_ID || "DEMO_MAP_ID"}
           mapTypeId={effectiveMapTypeId}
           gestureHandling="greedy"
           disableDefaultUI={false}
@@ -568,7 +568,7 @@ function MapsInner({
       {thermalOn && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-paper-warm px-3 py-2 text-[11px]">
           <div className="flex items-center gap-2">
-            <span className="eyebrow text-oxblood">Thermal IR · Ironbow ΔT</span>
+            <span className="eyebrow text-oxblood">Thermal (illustrative) · Ironbow ramp</span>
             <span className="stat text-sage">62°F</span>
             <div
               className="h-2.5 w-28 border border-line-strong"
@@ -580,10 +580,8 @@ function MapsInner({
             />
             <span className="stat text-ink">148°F</span>
           </div>
-          <span className="text-sage">
-            {activeJob.pitchRise < 2
-              ? `${activeJob.code}: Low-slope moisture basin shows cool violet/magenta pocket inside warm membrane perimeter.`
-              : `${activeJob.code}: Sunlit ridge heat plume & flashing seam thermal anomaly highlighted.`}
+          <span className="text-oxblood">
+            Illustrative pattern only — generated, not radiometric camera data. Do not use as evidence of moisture or heat loss.
           </span>
         </div>
       )}
@@ -746,7 +744,7 @@ function MapsInner({
               : radarOn
                 ? "Zoom out slightly (mouse wheel or − button) to inspect regional storm cells and warning polygons."
                 : thermalOn
-                  ? "Thermal IR layer shows roof radiant ΔT and moisture traps over parcel coordinates."
+                  ? "Illustrative thermal pattern — not camera data. Import radiometric imagery for real ΔT."
                   : "Tap a parcel or ortho defect marker to inspect, or ingest an aerial GeoTIFF tile."}
         </span>
         <span className="stat">Google Maps Platform</span>
