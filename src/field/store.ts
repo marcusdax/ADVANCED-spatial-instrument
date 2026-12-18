@@ -34,8 +34,11 @@ import {
   type UserCompanyProfile,
   type ViewId,
   type VoiceFinding,
+  stormCheckLine,
+  type StormCheck,
   type Walk,
 } from "@/field/model";
+import type { BuildingFootprint } from "@/field/openData";
 import type { CloudPropertyInsightRecord } from "@/field/firebase";
 import { applySurfaceTheme, isValidSurfaceTheme, type SurfaceThemeId } from "@/field/surfaces";
 import {
@@ -173,6 +176,7 @@ type FieldState = Persisted & {
     mapY: number;
     lat?: number;
     lon?: number;
+    locationSource?: Job["locationSource"];
   }) => string;
   grantConsent: () => void;
   addFrame: () => void;
@@ -207,6 +211,9 @@ type FieldState = Persisted & {
   acceptScale: (feet: number) => void;
   /** Operator-measured roof footprint in feet; pass null to clear. */
   setMeasuredFootprint: (dims: { w: number; d: number } | null) => void;
+  /** Uses an OpenStreetMap building polygon as the footprint (labelled open-data, verify on site). */
+  applyOpenDataFootprint: (fp: BuildingFootprint) => void;
+  setStormCheck: (check: StormCheck | null) => void;
   setPlumb: (deg: number) => void;
   lockClinometerPitch: (deg: number | null, bearingDeg?: number | null) => void;
   setFieldNotes: (notes: string) => void;
@@ -869,7 +876,13 @@ export const useField = create<FieldState>((set, get) => ({
     set({
       walks: {
         ...state.walks,
-        [job.id]: { ...walk, measuredFootprint: valid ? { w: Number(dims.w.toFixed(1)), d: Number(dims.d.toFixed(1)) } : null },
+        [job.id]: {
+          ...walk,
+          measuredFootprint: valid ? { w: Number(dims.w.toFixed(1)), d: Number(dims.d.toFixed(1)) } : null,
+          footprintSource: valid ? "tape" : null,
+          footprintPlanAreaSqFt: null,
+          osmFootprint: null,
+        },
       },
     });
     persist(get());
@@ -946,8 +959,50 @@ export const useField = create<FieldState>((set, get) => ({
   },
   setSelected: (id) => set({ selectedPlane: id }),
   setFix: (fix) => {
-    const id = get().activeJobId;
-    set({ fixes: { ...get().fixes, [id]: fix } });
+    const state = get();
+    const id = state.activeJobId;
+    // A GNSS fix on site gives an unplaced (schematic) intake job its real coordinates.
+    const customJobs =
+      fix.mode === "gnss" && fix.lat != null && fix.lon != null
+        ? state.customJobs.map((j) =>
+            j.id === id && j.locationSource === "unplaced"
+              ? { ...j, lat: Number(fix.lat!.toFixed(6)), lon: Number(fix.lon!.toFixed(6)), locationSource: "gnss" as const }
+              : j,
+          )
+        : state.customJobs;
+    set({ fixes: { ...state.fixes, [id]: fix }, customJobs });
+    persist(get());
+  },
+  applyOpenDataFootprint: (fp) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    const walk = walkOf(state);
+    if (!(fp.lengthFt >= 4 && fp.widthFt >= 4 && fp.planAreaSqFt > 0)) return;
+    set({
+      walks: {
+        ...state.walks,
+        [job.id]: {
+          ...walk,
+          measuredFootprint: { w: fp.lengthFt, d: fp.widthFt },
+          footprintSource: "osm",
+          footprintPlanAreaSqFt: fp.planAreaSqFt,
+          osmFootprint: {
+            osmId: fp.osmId,
+            osmUrl: fp.osmUrl,
+            attribution: fp.attribution,
+            bearingDeg: fp.bearingDeg,
+            perimeterFt: fp.perimeterFt,
+          },
+        },
+      },
+    });
+    persist(get());
+  },
+  setStormCheck: (check) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    const walk = walkOf(state);
+    set({ walks: { ...state.walks, [job.id]: { ...walk, stormCheck: check } } });
     persist(get());
   },
   setUnitCost: (unitCostPerSquare) => {
@@ -1105,6 +1160,11 @@ export const useField = create<FieldState>((set, get) => ({
           notesLen: (walk.fieldNotes ?? "").trim().length,
           geometry: source,
           measuredFootprintFt: walk.measuredFootprint ? `${walk.measuredFootprint.w}x${walk.measuredFootprint.d}` : "none",
+          footprintSource: walk.footprintSource ?? "none",
+          footprintPlanAreaSqFt: walk.footprintPlanAreaSqFt ?? 0,
+          osmWayId: walk.osmFootprint?.osmId ?? 0,
+          locationSource: job.locationSource ?? "sample",
+          stormCheck: walk.stormCheck ? stormCheckLine(walk.stormCheck).slice(0, 240) : "none",
         },
         at,
       );

@@ -21,7 +21,7 @@ import {
   runOfflineOrLocalAdvisor,
   transcribeAudioOffline,
 } from "@/field/edgeAi";
-import type { Fix, Job, VoiceFinding, Walk } from "@/field/model";
+import { materialLabel, stormNote, type Fix, type Job, type VoiceFinding, type Walk } from "@/field/model";
 import { useField } from "@/field/store";
 
 export type DeskTab = "triage" | "maps" | "voice" | "chat" | "edge";
@@ -276,7 +276,7 @@ export function FieldAIPanel({
             roofClass: job.roofClass,
             pitchLabel: job.pitchLabel,
             storyFt: job.storyFt,
-            storm: job.storm,
+            storm: stormNote(job, walk),
             hazards: job.hazards ?? [],
             framesCaptured: walk.frames,
             frameTarget: job.frameTarget,
@@ -664,8 +664,8 @@ export function FieldAIPanel({
             place: job.place,
             roofClass: job.roofClass,
             pitchLabel: job.pitchLabel,
-            material: job.truthLabel,
-            storm: job.storm,
+            material: materialLabel(job, walk),
+            storm: stormNote(job, walk),
             frames: `${walk.frames}/${job.frameTarget}`,
             scaleFt: walk.scaleFt,
             photosAttached: (walk.photos ?? []).length,

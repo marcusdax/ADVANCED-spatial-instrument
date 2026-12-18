@@ -4,6 +4,18 @@ import { fileURLToPath } from "node:url";
 import express, { type Request, type Response } from "express";
 import { GoogleGenAI, Modality, ThinkingLevel, Type, type LiveServerMessage } from "@google/genai";
 import { WebSocket, WebSocketServer } from "ws";
+import {
+  filterToLocalDate,
+  overpassBuildingQuery,
+  parseSpcCsv,
+  pickBuildingFootprint,
+  spcFileDatesForLocalDate,
+  spcReportUrl,
+  summarizeStorm,
+  type OverpassElement,
+  type StormReport,
+  type StormReportKind,
+} from "./src/field/openData";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
@@ -1265,6 +1277,178 @@ async function startServer() {
     } catch {
       res.status(204).end();
     }
+  });
+
+  // ---------- Open-data geometry, geocoding and storm verification ----------
+  const OPEN_DATA_UA = "FieldwrightSpatialInstrument/1.1 (+https://github.com/marcusdax/ADVANCED-spatial-instrument)";
+  const openDataCache = new Map<string, { at: number; body: unknown }>();
+  const cacheGet = (key: string, ttlMs: number) => {
+    const hit = openDataCache.get(key);
+    return hit && Date.now() - hit.at < ttlMs ? hit.body : undefined;
+  };
+  const cacheSet = (key: string, body: unknown) => {
+    if (openDataCache.size > 500) openDataCache.delete(openDataCache.keys().next().value as string);
+    openDataCache.set(key, { at: Date.now(), body });
+  };
+  const parseLatLon = (req: Request): { lat: number; lon: number } | null => {
+    const lat = Number(req.query.lat);
+    const lon = Number(req.query.lon ?? req.query.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+    return { lat, lon };
+  };
+
+  // Building footprint from OpenStreetMap (Overpass). Returns null footprint when OSM has none nearby.
+  app.get("/api/footprint", async (req: Request, res: Response) => {
+    const at = parseLatLon(req);
+    if (!at) {
+      res.status(400).json({ error: "Valid lat and lon query parameters are required." });
+      return;
+    }
+    const key = `fp:${at.lat.toFixed(5)},${at.lon.toFixed(5)}`;
+    const cached = cacheGet(key, 24 * 3600_000);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+    const endpoints = [
+      ...(process.env.OVERPASS_URL?.trim() ? [process.env.OVERPASS_URL.trim()] : []),
+      "https://overpass-api.de/api/interpreter",
+      "https://overpass.kumi.systems/api/interpreter",
+      "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+    ];
+    let lastErr = "";
+    for (const url of endpoints) {
+      try {
+        const resp = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": OPEN_DATA_UA },
+          body: `data=${encodeURIComponent(overpassBuildingQuery(at, 60))}`,
+          signal: AbortSignal.timeout(20000),
+        });
+        if (!resp.ok) {
+          lastErr = `Overpass ${resp.status}`;
+          continue;
+        }
+        // Overpass mirrors report failures as HTML/XML pages with HTTP 200; treat those as errors.
+        const ctype = resp.headers.get("content-type") ?? "";
+        if (!ctype.includes("json")) {
+          const text = await resp.text();
+          lastErr = text.match(/Error:[^<]{0,160}/)?.[0]?.trim() ?? `non-JSON response from ${new URL(url).host}`;
+          continue;
+        }
+        const data = (await resp.json()) as { elements?: OverpassElement[]; remark?: string };
+        if (data.remark && /error|timed out/i.test(data.remark) && !(data.elements ?? []).length) {
+          lastErr = data.remark.slice(0, 160);
+          continue;
+        }
+        const footprint = pickBuildingFootprint(data.elements ?? [], at, 40);
+        const body = { footprint, queriedAt: new Date().toISOString(), source: "OpenStreetMap via Overpass API" };
+        cacheSet(key, body);
+        res.json(body);
+        return;
+      } catch (err) {
+        lastErr = err instanceof Error ? err.message : "Overpass request failed";
+      }
+    }
+    res.status(502).json({ error: `Footprint lookup unavailable (${lastErr}).` });
+  });
+
+  // Address geocoding via OpenStreetMap Nominatim (1 request/second policy, cached).
+  let lastNominatimAt = 0;
+  app.get("/api/geocode", async (req: Request, res: Response) => {
+    const q = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 200) : "";
+    if (q.length < 4) {
+      res.status(400).json({ error: "Enter a street address to look up." });
+      return;
+    }
+    const key = `geo:${q.toLowerCase()}`;
+    const cached = cacheGet(key, 7 * 24 * 3600_000);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
+    const wait = 1100 - (Date.now() - lastNominatimAt);
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    lastNominatimAt = Date.now();
+    try {
+      const url = new URL("https://nominatim.openstreetmap.org/search");
+      url.searchParams.set("q", q);
+      url.searchParams.set("format", "jsonv2");
+      url.searchParams.set("limit", "5");
+      url.searchParams.set("addressdetails", "0");
+      const resp = await fetch(url, { headers: { "User-Agent": OPEN_DATA_UA, "Accept-Language": "en" }, signal: AbortSignal.timeout(10000) });
+      if (!resp.ok) {
+        res.status(502).json({ error: `Geocoder returned ${resp.status}.` });
+        return;
+      }
+      const rows = (await resp.json()) as Array<{ lat: string; lon: string; display_name: string; category?: string; type?: string }>;
+      const body = {
+        results: rows
+          .map((r) => ({ lat: Number(r.lat), lon: Number(r.lon), label: r.display_name, kind: `${r.category ?? ""}/${r.type ?? ""}` }))
+          .filter((r) => Number.isFinite(r.lat) && Number.isFinite(r.lon)),
+        source: "OpenStreetMap Nominatim",
+        attribution: "© OpenStreetMap contributors (ODbL)",
+      };
+      cacheSet(key, body);
+      res.json(body);
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : "Geocoder request failed." });
+    }
+  });
+
+  // NOAA SPC preliminary local storm reports near a parcel for a local date of loss.
+  app.get("/api/storm/reports", async (req: Request, res: Response) => {
+    const at = parseLatLon(req);
+    const date = typeof req.query.date === "string" ? req.query.date : "";
+    const radiusMi = Math.max(1, Math.min(50, Number(req.query.radiusMi) || 10));
+    const utcOffsetMin = Math.max(-720, Math.min(840, Number(req.query.utcOffsetMin) || 0));
+    if (!at || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      res.status(400).json({ error: "lat, lon and date (YYYY-MM-DD) are required." });
+      return;
+    }
+    if (date < "2004-01-01" || date > new Date().toISOString().slice(0, 10)) {
+      res.status(400).json({ error: "Date must be between 2004-01-01 and today." });
+      return;
+    }
+    const kinds: StormReportKind[] = ["hail", "wind", "tornado"];
+    const all: StormReport[] = [];
+    const fetched: Array<{ url: string; ok: boolean; status: number }> = [];
+    await Promise.all(
+      spcFileDatesForLocalDate(date).flatMap((fileDate) =>
+        kinds.map(async (kind) => {
+          const url = spcReportUrl(fileDate, kind);
+          const key = `spc:${url}`;
+          let csv = cacheGet(key, 6 * 3600_000) as string | undefined;
+          if (csv === undefined) {
+            try {
+              const resp = await fetch(url, { headers: { "User-Agent": OPEN_DATA_UA }, signal: AbortSignal.timeout(12000) });
+              fetched.push({ url, ok: resp.ok, status: resp.status });
+              // A 404 means SPC has no file of that type for the day: zero reports, not an error.
+              csv = resp.ok ? await resp.text() : "";
+              if (resp.ok || resp.status === 404) cacheSet(key, csv);
+            } catch {
+              fetched.push({ url, ok: false, status: 0 });
+              csv = "";
+            }
+          } else {
+            fetched.push({ url, ok: true, status: 200 });
+          }
+          all.push(...parseSpcCsv(csv, kind, fileDate, at, radiusMi));
+        }),
+      ),
+    );
+    const failed = fetched.filter((f) => !f.ok && f.status !== 404);
+    const reports = filterToLocalDate(all, date, utcOffsetMin).sort((a, b) => a.distanceMi - b.distanceMi);
+    res.status(failed.length === fetched.length && fetched.length > 0 ? 502 : 200).json({
+      date,
+      radiusMi,
+      reports,
+      summary: summarizeStorm(reports),
+      complete: failed.length === 0,
+      source: "NOAA Storm Prediction Center (preliminary, filtered local storm reports)",
+      sourceUrl: "https://www.spc.noaa.gov/climo/reports/",
+      caveat: "Preliminary reports are point observations; absence of a report does not prove no hail fell.",
+    });
   });
 
   app.get("/api/research/scan", async (req: Request, res: Response) => {

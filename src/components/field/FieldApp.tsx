@@ -52,7 +52,7 @@ import {
   readBatteryGuard,
   type BatteryGuardState,
 } from "@/field/wbgtSafety";
-import {
+import { stormNote,
   allJobs,
   calibrationProfile,
   DELEGATES,
@@ -70,11 +70,14 @@ import {
   geometrySource,
   GEOMETRY_SOURCE_LABEL,
   materialLabel,
+  stormCheckLine,
   type Fix,
   type Job,
   type StageViewMode,
   type ViewId,
 } from "@/field/model";
+import type { BuildingFootprint, StormReport } from "@/field/openData";
+import { summarizeStorm } from "@/field/openData";
 import { useField } from "@/field/store";
 import { AtlasFormStudio } from "@/components/field/AtlasFormStudio";
 import { AtlasPdfReportPanel, generateBatchClaimsPdf } from "@/components/field/AtlasPdfReport";
@@ -488,12 +491,59 @@ function Ground({
 }) {
   const [mapSource, setMapSource] = useState<"google" | "offline">(online ? "google" : "offline");
   const [intakeOpen, setIntakeOpen] = useState(false);
-  const [pinCoords, setPinCoords] = useState<{ mapX: number; mapY: number; lat: number; lon: number }>({
+  type PinSource = "map" | "gnss" | "geocoded" | "unplaced";
+  // No real location until the operator taps the live map, locks GNSS or looks up the address.
+  const [pinCoords, setPinCoords] = useState<{ mapX: number; mapY: number; lat?: number; lon?: number; source: PinSource }>({
     mapX: 0.48,
     mapY: 0.36,
-    lat: 32.839,
-    lon: -97.095,
+    source: "unplaced",
   });
+  const [geoBusy, setGeoBusy] = useState(false);
+  const [geoMsg, setGeoMsg] = useState("");
+  const [geoResults, setGeoResults] = useState<Array<{ lat: number; lon: number; label: string }>>([]);
+  const lookupAddress = async () => {
+    if (!address.trim()) {
+      setGeoMsg("Type the street address first.");
+      return;
+    }
+    setGeoBusy(true);
+    setGeoMsg("");
+    setGeoResults([]);
+    try {
+      const resp = await fetch(`/api/geocode?q=${encodeURIComponent(address.trim())}`);
+      const body = (await resp.json()) as { results?: Array<{ lat: number; lon: number; label: string }>; error?: string };
+      if (!resp.ok) throw new Error(body.error || `Geocoder error ${resp.status}`);
+      const rows = body.results ?? [];
+      if (rows.length === 0) setGeoMsg("No match. Check the address or tap the live map.");
+      else if (rows.length === 1) {
+        setPinCoords((p) => ({ ...p, lat: rows[0]!.lat, lon: rows[0]!.lon, source: "geocoded" }));
+        setGeoMsg(`Found: ${rows[0]!.label}`);
+      } else setGeoResults(rows);
+    } catch (err) {
+      setGeoMsg(err instanceof Error ? err.message : "Address lookup failed.");
+    } finally {
+      setGeoBusy(false);
+    }
+  };
+  const useMyLocation = () => {
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      setGeoMsg("Location is not available on this device.");
+      return;
+    }
+    setGeoBusy(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setPinCoords((p) => ({ ...p, lat: pos.coords.latitude, lon: pos.coords.longitude, source: "gnss" }));
+        setGeoMsg(`GNSS ±${Math.round(pos.coords.accuracy)} m`);
+        setGeoBusy(false);
+      },
+      () => {
+        setGeoMsg("Location permission refused or unavailable.");
+        setGeoBusy(false);
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 15000 },
+    );
+  };
   const [address, setAddress] = useState("");
   const [roofArchetype, setRoofArchetype] = useState<"hip" | "gable" | "deck" | "metal" | "tile">("hip");
   const [pitchRise, setPitchRise] = useState(6);
@@ -536,7 +586,8 @@ function Ground({
               fix={fix}
               onPick={onPick}
               onCreatePin={(coords) => {
-                setPinCoords(coords);
+                setPinCoords({ ...coords, source: "map" });
+                setGeoMsg("");
                 setIntakeOpen(true);
               }}
               onFallbackOffline={() => setMapSource("offline")}
@@ -550,7 +601,9 @@ function Ground({
               onPick={onPick}
               onRequestGnss={onLockGnss}
               onCreatePin={(coords) => {
-                setPinCoords(coords);
+                // Offline schematic: keep the plat position for drawing, but it is not a real coordinate.
+                setPinCoords({ mapX: coords.mapX, mapY: coords.mapY, source: "unplaced" });
+                setGeoMsg("");
                 setIntakeOpen(true);
               }}
             />
@@ -565,8 +618,12 @@ function Ground({
                 Cancel
               </button>
             </div>
-            <p className="stat mt-1 text-xs text-sage">
-              Pin {pinCoords.lat.toFixed(4)}, {pinCoords.lon.toFixed(4)}
+            <p className={`stat mt-1 text-xs ${pinCoords.source === "unplaced" ? "text-review" : "text-sage"}`}>
+              {pinCoords.source === "unplaced" || pinCoords.lat == null || pinCoords.lon == null
+                ? "No real location yet — look up the address, use GNSS, or tap the live map."
+                : `${pinCoords.lat.toFixed(5)}, ${pinCoords.lon.toFixed(5)} · ${
+                    pinCoords.source === "map" ? "live map" : pinCoords.source === "gnss" ? "GNSS" : "address lookup (OSM Nominatim)"
+                  }`}
             </p>
             <div className="mt-3 grid gap-3 sm:grid-cols-2">
               <label className="block text-xs text-sage sm:col-span-2">
@@ -574,10 +631,48 @@ function Ground({
                 <input
                   value={address}
                   onChange={(e) => setAddress(e.target.value)}
-                  placeholder="e.g. 412 Oak Ridge Ct"
+                  placeholder="e.g. 412 Oak Ridge Ct, Fort Worth, TX"
                   className="mt-1 min-h-11 w-full border border-line-strong bg-paper px-3 text-base text-ink"
                 />
               </label>
+              <div className="grid grid-cols-2 gap-2 sm:col-span-2">
+                <button
+                  type="button"
+                  disabled={geoBusy || !online || !address.trim()}
+                  onClick={() => void lookupAddress()}
+                  className="min-h-11 border border-line-strong bg-paper px-3 text-xs text-ink disabled:opacity-40"
+                >
+                  {geoBusy ? "Looking up…" : "Look up address"}
+                </button>
+                <button
+                  type="button"
+                  disabled={geoBusy}
+                  onClick={useMyLocation}
+                  className="min-h-11 border border-line-strong bg-paper px-3 text-xs text-ink disabled:opacity-40"
+                >
+                  Use my location
+                </button>
+              </div>
+              {geoMsg && <p className="text-xs text-sage sm:col-span-2">{geoMsg}</p>}
+              {geoResults.length > 0 && (
+                <ul className="border border-line sm:col-span-2">
+                  {geoResults.map((r) => (
+                    <li key={`${r.lat},${r.lon}`}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPinCoords((p) => ({ ...p, lat: r.lat, lon: r.lon, source: "geocoded" }));
+                          setGeoMsg(`Selected: ${r.label}`);
+                          setGeoResults([]);
+                        }}
+                        className="min-h-11 w-full border-b border-line px-3 py-2 text-left text-xs last:border-b-0"
+                      >
+                        {r.label}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
               <div>
                 <p className="text-xs text-sage">Roof archetype / spec</p>
                 <div className="mt-1 grid grid-cols-5 gap-1">
@@ -634,8 +729,14 @@ function Ground({
                   roofArchetype,
                   pitchRise,
                   storyFt,
-                  ...pinCoords,
+                  mapX: pinCoords.mapX,
+                  mapY: pinCoords.mapY,
+                  lat: pinCoords.source === "unplaced" ? undefined : pinCoords.lat,
+                  lon: pinCoords.source === "unplaced" ? undefined : pinCoords.lon,
+                  locationSource: pinCoords.source,
                 });
+                setPinCoords({ mapX: 0.48, mapY: 0.36, source: "unplaced" });
+                setGeoMsg("");
                 setAddress("");
                 setIntakeOpen(false);
               }}
@@ -820,6 +921,91 @@ function Survey({
   const [fpW, setFpW] = useState("");
   const [fpD, setFpD] = useState("");
   const geoSource = geometrySource(job, walk);
+  const [osmBusy, setOsmBusy] = useState(false);
+  const [osmMsg, setOsmMsg] = useState("");
+  const [stormDate, setStormDate] = useState(walk.stormCheck?.date ?? "");
+  const [stormRadius, setStormRadius] = useState(walk.stormCheck?.radiusMi ?? 10);
+  const [stormBusy, setStormBusy] = useState(false);
+  const [stormMsg, setStormMsg] = useState("");
+  const [stormRows, setStormRows] = useState<StormReport[]>([]);
+  const realCoords =
+    fix.mode === "gnss" && fix.lat != null && fix.lon != null
+      ? { lat: fix.lat, lon: fix.lon }
+      : job.locationSource === "unplaced"
+        ? null
+        : { lat: job.lat, lon: job.lon };
+  const fetchOsmFootprint = async () => {
+    if (!realCoords) {
+      setOsmMsg("Needs a real location: lock GNSS on site first.");
+      return;
+    }
+    setOsmBusy(true);
+    setOsmMsg("");
+    try {
+      const resp = await fetch(`/api/footprint?lat=${realCoords.lat}&lon=${realCoords.lon}`);
+      const body = (await resp.json()) as { footprint?: BuildingFootprint | null; error?: string };
+      if (!resp.ok) throw new Error(body.error || `Footprint lookup failed (${resp.status}).`);
+      if (!body.footprint) {
+        setOsmMsg("OpenStreetMap has no building outline here. Tape-measure the footprint instead.");
+        return;
+      }
+      field.applyOpenDataFootprint(body.footprint);
+      setOsmMsg(
+        `OSM way ${body.footprint.osmId}: ${body.footprint.planAreaSqFt.toLocaleString()} sq ft plan, ${body.footprint.lengthFt} × ${body.footprint.widthFt} ft${
+          body.footprint.containsPoint ? "" : ` (nearest outline, ${body.footprint.distanceM} m away)`
+        }. Verify on site.`,
+      );
+    } catch (err) {
+      setOsmMsg(err instanceof Error ? err.message : "Footprint lookup failed.");
+    } finally {
+      setOsmBusy(false);
+    }
+  };
+  const runStormCheck = async () => {
+    if (!realCoords) {
+      setStormMsg("Needs a real location: lock GNSS on site first.");
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(stormDate)) {
+      setStormMsg("Pick the date of loss.");
+      return;
+    }
+    setStormBusy(true);
+    setStormMsg("");
+    try {
+      const utcOffsetMin = -new Date(`${stormDate}T12:00:00`).getTimezoneOffset();
+      const resp = await fetch(
+        `/api/storm/reports?lat=${realCoords.lat}&lon=${realCoords.lon}&date=${stormDate}&radiusMi=${stormRadius}&utcOffsetMin=${utcOffsetMin}`,
+      );
+      const body = (await resp.json()) as {
+        reports?: StormReport[];
+        summary?: ReturnType<typeof summarizeStorm>;
+        complete?: boolean;
+        error?: string;
+      };
+      if (!resp.ok || !body.summary) throw new Error(body.error || `Storm lookup failed (${resp.status}).`);
+      const sm = body.summary;
+      field.setStormCheck({
+        date: stormDate,
+        radiusMi: stormRadius,
+        checkedAt: new Date().toISOString(),
+        hailCount: sm.hailCount,
+        windCount: sm.windCount,
+        tornadoCount: sm.tornadoCount,
+        maxHailInches: sm.maxHailInches,
+        maxWindMph: sm.maxWindMph,
+        nearestMi: sm.nearest?.distanceMi ?? null,
+        nearestLabel: sm.nearest ? `${sm.nearest.magnitude} ${sm.nearest.kind}, ${sm.nearest.location}` : null,
+        complete: body.complete ?? false,
+        source: "NOAA SPC preliminary local storm reports",
+      });
+      setStormRows((body.reports ?? []).slice(0, 8));
+    } catch (err) {
+      setStormMsg(err instanceof Error ? err.message : "Storm lookup failed.");
+    } finally {
+      setStormBusy(false);
+    }
+  };
   const focusField = (id: string) => {
     const el = typeof document !== "undefined" ? document.getElementById(id) : null;
     if (el) {
@@ -957,7 +1143,7 @@ function Survey({
           <div>
             <p className="eyebrow">{job.code} · {job.family}</p>
             <h2 className="wordmark text-2xl">{job.address}</h2>
-            <p className="text-sm text-sage">{job.roofClass} · {job.storm}</p>
+            <p className="text-sm text-sage">{job.roofClass} · {stormNote(job, walk)}</p>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {(["iso", "plan", "profile", "extrusion", "orbit"] as StageViewMode[]).map((mode) => (
@@ -1239,13 +1425,79 @@ function Survey({
                 ? `Footprint ${walk.measuredFootprint.w} × ${walk.measuredFootprint.d} ft · update`
                 : "Save measured footprint"}
             </button>
-            {geoSource !== "field-measured" && (
+            {(geoSource === "estimated" || geoSource === "demo") && (
               <p className="mt-1 text-xs text-sage">
                 {job.isCustom
                   ? `Until measured, areas use a ${job.footprint.w} × ${job.footprint.d} ft placeholder and cannot be sealed.`
                   : "Demo job: areas come from the sample book."}
               </p>
             )}
+            <button
+              type="button"
+              disabled={osmBusy || !field.online || !realCoords}
+              onClick={() => void fetchOsmFootprint()}
+              className="mt-2 min-h-11 w-full border border-line-strong px-3 text-sm disabled:opacity-40"
+            >
+              {osmBusy ? "Looking up building outline…" : "Use OpenStreetMap building outline"}
+            </button>
+            {!realCoords && <p className="mt-1 text-xs text-review">Needs a real location: lock GNSS on site.</p>}
+            {osmMsg && <p className="mt-1 text-xs text-sage">{osmMsg}</p>}
+            {walk.footprintSource === "osm" && walk.osmFootprint && (
+              <p className="mt-1 text-xs text-sage">
+                <a href={walk.osmFootprint.osmUrl} target="_blank" rel="noreferrer" className="underline">
+                  OSM way {walk.osmFootprint.osmId}
+                </a>{" "}
+                · {walk.footprintPlanAreaSqFt?.toLocaleString()} sq ft plan · {walk.osmFootprint.attribution}
+              </p>
+            )}
+          </fieldset>
+          <fieldset className="mt-3 border-t border-line pt-3">
+            <legend className="text-sm">Storm check · NOAA SPC reports</legend>
+            <div className="mt-1 grid grid-cols-2 gap-2">
+              <input
+                type="date"
+                aria-label="Date of loss"
+                value={stormDate}
+                max={new Date().toISOString().slice(0, 10)}
+                onChange={(e) => setStormDate(e.target.value)}
+                className="min-h-11 w-full border border-line-strong bg-paper px-2 text-base"
+              />
+              <select
+                aria-label="Search radius in miles"
+                value={stormRadius}
+                onChange={(e) => setStormRadius(Number(e.target.value))}
+                className="min-h-11 w-full border border-line-strong bg-paper px-2 text-base"
+              >
+                {[3, 5, 10, 15, 25].map((r) => (
+                  <option key={r} value={r}>
+                    {r} mi
+                  </option>
+                ))}
+              </select>
+            </div>
+            <button
+              type="button"
+              disabled={stormBusy || !field.online || !realCoords || !stormDate}
+              onClick={() => void runStormCheck()}
+              className="mt-2 min-h-11 w-full border border-line-strong px-3 text-sm disabled:opacity-40"
+            >
+              {stormBusy ? "Checking NOAA reports…" : "Check storm reports for date of loss"}
+            </button>
+            {stormMsg && <p className="mt-1 text-xs text-oxblood">{stormMsg}</p>}
+            {walk.stormCheck && <p className="mt-1 text-xs text-ink">{stormCheckLine(walk.stormCheck)}</p>}
+            {stormRows.length > 0 && (
+              <ul className="mt-1 border border-line text-[11px]">
+                {stormRows.map((r) => (
+                  <li key={`${r.timeUtc}-${r.lat}-${r.lon}-${r.kind}`} className="border-b border-line px-2 py-1 last:border-b-0">
+                    <span className="stat">{r.distanceMi} mi</span> · {r.kind} {r.magnitude} · {r.location}, {r.county} {r.state} ·{" "}
+                    {new Date(r.timeUtc).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="mt-1 text-[10px] text-sage">
+              Preliminary point reports. No report nearby does not prove no hail fell.
+            </p>
           </fieldset>
           <label className="mt-3 block text-sm" htmlFor="eave">
             Eave reference, feet
@@ -2242,8 +2494,8 @@ function AtlasDesk({
     ["Ridge", feet(sheet.ridgeLf)],
     ["Hip", feet(sheet.hipLf)],
     ["Eave", feet(sheet.eaveLf)],
-    ["Label", walk.ocrConfirmed ? job.truthLabel : "Unconfirmed"],
-    ["Storm note", job.storm],
+    ["Label", materialLabel(job, walk)],
+    ["Storm note", stormNote(job, walk)],
   ];
 
   return (
