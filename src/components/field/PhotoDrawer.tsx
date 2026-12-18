@@ -1,7 +1,16 @@
 import { useRef, useState } from "react";
-import { Camera, ImagePlus, MapPin, ShieldCheck, Trash2, X } from "lucide-react";
+import { Camera, Check, ImagePlus, MapPin, ScanSearch, ShieldCheck, Trash2, X } from "lucide-react";
 import { digestBytesHex } from "@/field/chain";
-import type { Fix, Job, SitePhoto, Walk } from "@/field/model";
+import type { Fix, Job, SitePhoto, VoiceFinding, Walk } from "@/field/model";
+import type { DamageDetection } from "@/field/vision";
+
+type ScreenState = {
+  busy: boolean;
+  error: string;
+  detections: DamageDetection[];
+  decided: Record<string, "accepted" | "rejected">;
+  models: string[];
+};
 
 async function compressSiteImage(file: File): Promise<{ dataUrl: string; sha256: string }> {
   const bitmap = await createImageBitmap(file);
@@ -56,8 +65,12 @@ export function PhotoDrawer({
   onAppendSealedPhoto,
   onUpdateCaption,
   onRemovePhoto,
+  online = true,
+  onAcceptFindings,
 }: {
   open: boolean;
+  online?: boolean;
+  onAcceptFindings?: (findings: VoiceFinding[]) => void;
   onClose: () => void;
   job: Job;
   walk: Walk;
@@ -74,8 +87,67 @@ export function PhotoDrawer({
   const [busy, setBusy] = useState(false);
   const [statusNote, setStatusNote] = useState("");
   const [defaultCaption, setDefaultCaption] = useState("");
+  const [screens, setScreens] = useState<Record<string, ScreenState>>({});
 
   if (!open) return null;
+
+  const screenPhoto = async (photo: SitePhoto) => {
+    setScreens((m) => ({ ...m, [photo.id]: { busy: true, error: "", detections: [], decided: {}, models: [] } }));
+    try {
+      const resp = await fetch("/api/vision/roof-damage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ imageBase64: photo.dataUrl }),
+      });
+      const body = (await resp.json()) as {
+        detections?: DamageDetection[];
+        models?: Array<{ modelId: string; ok: boolean }>;
+        error?: string;
+      };
+      if (!resp.ok) throw new Error(body.error || `Detection failed (${resp.status}).`);
+      setScreens((m) => ({
+        ...m,
+        [photo.id]: {
+          busy: false,
+          error: "",
+          detections: body.detections ?? [],
+          decided: {},
+          models: (body.models ?? []).filter((x) => x.ok).map((x) => x.modelId),
+        },
+      }));
+    } catch (err) {
+      setScreens((m) => ({
+        ...m,
+        [photo.id]: { busy: false, error: err instanceof Error ? err.message : "Detection failed.", detections: [], decided: {}, models: [] },
+      }));
+    }
+  };
+
+  const decide = (photo: SitePhoto, det: DamageDetection, verdict: "accepted" | "rejected") => {
+    setScreens((m) => {
+      const cur = m[photo.id];
+      if (!cur) return m;
+      return { ...m, [photo.id]: { ...cur, decided: { ...cur.decided, [det.id]: verdict } } };
+    });
+    if (verdict !== "accepted" || !onAcceptFindings) return;
+    const idx = (screens[photo.id]?.detections ?? []).findIndex((d) => d.id === det.id) + 1;
+    const kindLabel = det.kind === "hail" ? "Hail damage" : det.kind === "wind" ? "Wind damage" : det.className;
+    onAcceptFindings([
+      {
+        id: `cv-${photo.id}-${det.id}`,
+        planeId: photo.planeId ?? job.planes[0]?.id ?? "n",
+        label: `${kindLabel} (photo #${photo.seq}, mark ${idx})`,
+        detail: `Operator-confirmed ${det.className} suggested by ${det.modelId} at ${Math.round(det.confidence * 100)}% on photo #${photo.seq} (SHA ${photo.sha256.slice(0, 12)}).`,
+        severity: det.kind === "other" ? "minor" : "moderate",
+        category: "photo-detection",
+        confidence: det.confidence,
+        transcript: "",
+        capturedAt: new Date().toISOString(),
+        u: (det.box.x0 + det.box.x1) / 2,
+        v: (det.box.y0 + det.box.y1) / 2,
+      },
+    ]);
+  };
 
   const photos = walk.photos ?? [];
 
@@ -87,7 +159,9 @@ export function PhotoDrawer({
       const liveCoords =
         fix.mode === "gnss" && fix.lat != null && fix.lon != null
           ? { lat: fix.lat, lon: fix.lon }
-          : (await readCurrentGnss()) ?? { lat: job.lat, lon: job.lon };
+          : (await readCurrentGnss()) ??
+            // Never stamp a schematic (unplaced) pin as the photo's location.
+            (job.locationSource === "unplaced" ? { lat: null, lon: null } : { lat: job.lat, lon: job.lon });
 
       let seq = photos.length + 1;
       for (const file of Array.from(files).slice(0, 6)) {
@@ -242,7 +316,7 @@ export function PhotoDrawer({
                         <span>
                           {photo.lat != null && photo.lon != null
                             ? `${photo.lat.toFixed(5)}, ${photo.lon.toFixed(5)}`
-                            : `${job.lat.toFixed(4)}, ${job.lon.toFixed(4)}`}
+                            : "No GNSS fix for this photo"}
                         </span>
                       </p>
                       <p className="stat flex items-center gap-1 text-[11px] text-verified">
@@ -251,6 +325,92 @@ export function PhotoDrawer({
                       </p>
                     </div>
                   </div>
+                  {!sealed && onAcceptFindings && (
+                    <div className="mt-2">
+                      <button
+                        type="button"
+                        disabled={!online || screens[photo.id]?.busy}
+                        onClick={() => void screenPhoto(photo)}
+                        className="inline-flex min-h-9 items-center gap-1.5 border border-line-strong bg-elevated px-2.5 text-xs text-ink disabled:opacity-40"
+                      >
+                        <ScanSearch className="size-3.5" aria-hidden />
+                        {screens[photo.id]?.busy ? "Screening…" : "Screen for hail / wind damage"}
+                      </button>
+                      {screens[photo.id] && !screens[photo.id]!.busy && (
+                        <div className="mt-2 border border-line p-2">
+                          {screens[photo.id]!.error ? (
+                            <p className="text-xs text-oxblood">{screens[photo.id]!.error}</p>
+                          ) : (
+                            <>
+                              <div className="relative">
+                                <img src={photo.dataUrl} alt={`Photo ${photo.seq} with suggested damage marks`} className="w-full border border-line" />
+                                {screens[photo.id]!.detections.map((d, i) => (
+                                  <div
+                                    key={d.id}
+                                    className={`absolute border-2 ${
+                                      screens[photo.id]!.decided[d.id] === "rejected"
+                                        ? "border-sage/40"
+                                        : screens[photo.id]!.decided[d.id] === "accepted"
+                                          ? "border-verified"
+                                          : "border-oxblood"
+                                    }`}
+                                    style={{
+                                      left: `${d.box.x0 * 100}%`,
+                                      top: `${d.box.y0 * 100}%`,
+                                      width: `${(d.box.x1 - d.box.x0) * 100}%`,
+                                      height: `${(d.box.y1 - d.box.y0) * 100}%`,
+                                    }}
+                                  >
+                                    <span className="absolute -top-4 left-0 bg-ink px-1 text-[10px] text-paper">{i + 1}</span>
+                                  </div>
+                                ))}
+                              </div>
+                              {screens[photo.id]!.detections.length === 0 ? (
+                                <p className="mt-1 text-xs text-sage">
+                                  No marks suggested by {screens[photo.id]!.models.join(", ") || "the models"}. That does not rule damage out.
+                                </p>
+                              ) : (
+                                <ul className="mt-1 space-y-1">
+                                  {screens[photo.id]!.detections.map((d, i) => (
+                                    <li key={d.id} className="flex items-center justify-between gap-2 text-xs">
+                                      <span>
+                                        {i + 1}. {d.className} · {Math.round(d.confidence * 100)}% · <span className="text-sage">{d.modelId}</span>
+                                      </span>
+                                      {screens[photo.id]!.decided[d.id] ? (
+                                        <span className={screens[photo.id]!.decided[d.id] === "accepted" ? "text-verified" : "text-sage"}>
+                                          {screens[photo.id]!.decided[d.id]}
+                                        </span>
+                                      ) : (
+                                        <span className="flex gap-1">
+                                          <button
+                                            type="button"
+                                            onClick={() => decide(photo, d, "accepted")}
+                                            className="inline-flex min-h-8 items-center gap-1 border border-verified px-2 text-verified"
+                                          >
+                                            <Check className="size-3" aria-hidden /> Confirm
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => decide(photo, d, "rejected")}
+                                            className="min-h-8 border border-line-strong px-2 text-sage"
+                                          >
+                                            Reject
+                                          </button>
+                                        </span>
+                                      )}
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                              <p className="mt-1 text-[10px] text-sage">
+                                Suggestions only. Confirm a mark only after checking it on the roof; confirmed marks become findings.
+                              </p>
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
                   <div className="mt-2 flex items-center gap-2">
                     <input
                       type="text"

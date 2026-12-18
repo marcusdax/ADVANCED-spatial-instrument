@@ -22,6 +22,7 @@ import { downloadTextFile } from "@/field/chain";
 import {
   EDGE_MODELS,
   extractDocumentWithVisionOcr,
+  ocrLabelOf,
   listCachedHfModels,
   preCacheHfModel,
   probeEdgeHardware,
@@ -660,10 +661,11 @@ export function OfflineEdgeDesk({
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
-                    {doc.docType === "shingle_wrapper" && !walk.ocrConfirmed && (
+                    {doc.docType === "shingle_wrapper" && !walk.ocrConfirmed && ocrLabelOf(doc) && (
                       <button
                         type="button"
-                        onClick={() => field.confirmLabel()}
+                        title={`Confirm “${ocrLabelOf(doc)}” as the material label`}
+                        onClick={() => field.confirmLabel(ocrLabelOf(doc))}
                         className="inline-flex min-h-7 items-center gap-1 border border-verified bg-elevated px-2 text-[11px] font-medium text-verified"
                       >
                         <CheckCircle2 className="size-3" aria-hidden />
