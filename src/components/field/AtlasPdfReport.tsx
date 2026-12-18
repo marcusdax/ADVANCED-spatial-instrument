@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { jsPDF } from "jspdf";
 import { CheckCircle2, Eye, EyeOff, FileDown, Mail, Printer } from "lucide-react";
-import { GEOMETRY_SOURCE_LABEL, materialLabel,
+import { stormNote, GEOMETRY_SOURCE_LABEL, materialLabel,
   buildScopeSchedule,
   feet,
   liveFindings,
@@ -219,7 +219,7 @@ export function generateInspectionPdf(input: {
     ["Material Spec", labelText, "Bundles / Pack", sheet.bundles == null ? "Membrane (not bundled)" : `${sheet.bundles} bundles`],
     ["Ridge Length", feet(sheet.ridgeLf), "Hip Length", feet(sheet.hipLf)],
     ["Eave Length", feet(sheet.eaveLf), "Eave Scale Datum", walk.scaleFt != null ? `${walk.scaleFt.toFixed(1)} ft locked` : `${job.storyFt.toFixed(1)} ft nominal`],
-    ["Installed Rate", `${money(unitCostPerSquare)} / square`, "Storm Note", job.storm],
+    ["Installed Rate", `${money(unitCostPerSquare)} / square`, "Storm Note", stormNote(job, walk)],
     ["Geometry Source", GEOMETRY_SOURCE_LABEL[sheet.geometry], "Condition Scores", "Rule-of-thumb estimates"],
   ];
 

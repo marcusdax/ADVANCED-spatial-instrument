@@ -142,6 +142,11 @@ export type Job = {
   structure: string;
   hazards?: string[];
   isCustom?: boolean;
+  /**
+   * How the job's coordinates were obtained. "unplaced" means the pin came from the offline
+   * schematic map and is not a real-world location until a GNSS fix or geocode replaces it.
+   */
+  locationSource?: "map" | "gnss" | "geocoded" | "unplaced";
 };
 
 /**
@@ -150,16 +155,27 @@ export type Job = {
  * - estimated: a field-intake job whose footprint is a placeholder until measured.
  * - field-measured: operator entered a measured footprint for this walk.
  */
-export type GeometrySource = "demo" | "estimated" | "field-measured";
+export type GeometrySource = "demo" | "estimated" | "open-data" | "field-measured";
 
 export function geometrySource(job: Job, walk: Walk): GeometrySource {
-  if (walk.measuredFootprint && walk.measuredFootprint.w > 0 && walk.measuredFootprint.d > 0) return "field-measured";
+  if (walk.measuredFootprint && walk.measuredFootprint.w > 0 && walk.measuredFootprint.d > 0) {
+    return walk.footprintSource === "osm" ? "open-data" : "field-measured";
+  }
   return job.isCustom ? "estimated" : "demo";
+}
+
+/** Plan area the takeoff should scale to: polygon area for open-data footprints, w x d for taped ones. */
+export function footprintPlanArea(walk: Walk): number | null {
+  const mf = walk.measuredFootprint;
+  if (!mf || mf.w <= 0 || mf.d <= 0) return null;
+  if (walk.footprintSource === "osm" && walk.footprintPlanAreaSqFt && walk.footprintPlanAreaSqFt > 0) return walk.footprintPlanAreaSqFt;
+  return mf.w * mf.d;
 }
 
 export const GEOMETRY_SOURCE_LABEL: Record<GeometrySource, string> = {
   demo: "Demo sample — illustrative, not a field record",
   estimated: "Estimated placeholder — not measured",
+  "open-data": "OpenStreetMap footprint — verify on site",
   "field-measured": "Field-measured footprint",
 };
 
@@ -205,12 +221,48 @@ export type Walk = {
   depthRelief?: DepthReliefAnalysis | null;
   /** Operator-measured roof footprint (ft). Replaces the placeholder footprint in takeoff. */
   measuredFootprint?: { w: number; d: number } | null;
+  /** tape = operator measured; osm = OpenStreetMap building polygon (ODbL). */
+  footprintSource?: "tape" | "osm" | null;
+  footprintPlanAreaSqFt?: number | null;
+  osmFootprint?: { osmId: number; osmUrl: string; attribution: string; bearingDeg: number; perimeterFt: number } | null;
+  /** Storm verification pulled from NOAA SPC for a date of loss. */
+  stormCheck?: StormCheck | null;
   propertyMeta?: {
     apn?: string;
     propertyType?: PropertyAsset["propertyType"];
     yearBuilt?: number;
   };
 };
+
+export type StormCheck = {
+  date: string;
+  radiusMi: number;
+  checkedAt: string;
+  hailCount: number;
+  windCount: number;
+  tornadoCount: number;
+  maxHailInches: number | null;
+  maxWindMph: number | null;
+  nearestMi: number | null;
+  nearestLabel: string | null;
+  complete: boolean;
+  source: string;
+};
+
+export function stormCheckLine(c: StormCheck): string {
+  const parts: string[] = [];
+  if (c.hailCount) parts.push(`${c.hailCount} hail (max ${c.maxHailInches?.toFixed(2) ?? "?"} in)`);
+  if (c.windCount) parts.push(`${c.windCount} wind${c.maxWindMph ? ` (max ${c.maxWindMph} mph)` : ""}`);
+  if (c.tornadoCount) parts.push(`${c.tornadoCount} tornado`);
+  const body = parts.length ? parts.join(", ") : "No reports";
+  const near = c.nearestMi != null ? `; nearest ${c.nearestMi} mi${c.nearestLabel ? ` (${c.nearestLabel})` : ""}` : "";
+  return `${body} within ${c.radiusMi} mi on ${c.date}${near}. NOAA SPC preliminary reports${c.complete ? "" : ", partial fetch"}.`;
+}
+
+/** Storm text for reports: NOAA check when run, else the job's note. */
+export function stormNote(job: Job, walk: Walk): string {
+  return walk.stormCheck ? stormCheckLine(walk.stormCheck) : job.storm;
+}
 
 export type Fix = {
   mode: "none" | "gnss" | "manual";
@@ -577,6 +629,7 @@ export function buildCustomJob(input: {
   mapY: number;
   lat?: number;
   lon?: number;
+  locationSource?: Job["locationSource"];
   count: number;
 }): Job {
   const num = 1850 + input.count;
@@ -654,6 +707,7 @@ export function buildCustomJob(input: {
     structure: "Not assessed",
     hazards: rise >= 7 ? ["Steep-slope harness advisory", "Verify perimeter drop before climb"] : ["Field intake — confirm drop & ladder footing"],
     isCustom: true,
+    locationSource: input.locationSource ?? (input.lat != null && input.lon != null ? "map" : "unplaced"),
     planes,
     // Findings come only from the operator (photos, voice, prompts); none are pre-seeded.
     findings: [],
@@ -680,9 +734,9 @@ export function effectivePitchDeg(job: Job, walk: Walk): number {
 }
 
 export function livePlanes(job: Job, walk: Walk): LivePlane[] {
-  const mf = walk.measuredFootprint;
   const fp = job.footprint;
-  const areaFactor = mf && mf.w > 0 && mf.d > 0 && fp.w > 0 && fp.d > 0 ? (mf.w * mf.d) / (fp.w * fp.d) : 1;
+  const plan = footprintPlanArea(walk);
+  const areaFactor = plan != null && fp.w > 0 && fp.d > 0 ? plan / (fp.w * fp.d) : 1;
   return job.planes
     .filter((p) => !(p.ambiguous && walk.merged))
     .map((p) => {
@@ -888,10 +942,12 @@ export function gates(job: Job, walk: Walk, consented: boolean, fix: Fix): Gate[
       detail:
         fix.mode === "gnss"
           ? `GNSS ±${Math.round(fix.accuracyM ?? 0)} m`
-          : fix.mode === "manual"
-            ? "Manual parcel lock. GNSS refused or unavailable."
-            : "No site fix yet.",
-      ok: fix.mode !== "none",
+          : job.locationSource === "unplaced"
+            ? "Pin is on the offline schematic, not a real location. Lock GNSS on site or look up the address."
+            : fix.mode === "manual"
+              ? `Manual parcel lock at ${job.locationSource ?? "sample"} coordinates. GNSS refused or unavailable.`
+              : "No site fix yet.",
+      ok: fix.mode === "gnss" || (fix.mode === "manual" && job.locationSource !== "unplaced"),
     },
     {
       id: "normals",
@@ -1225,7 +1281,7 @@ export function resolveAutoPopulatedValues(
     "job.address": ctx.job.address,
     "job.place": ctx.job.place,
     "job.roofClass": ctx.job.roofClass,
-    "job.storm": ctx.job.storm,
+    "job.storm": stormNote(ctx.job, ctx.walk),
     "takeoff.pitch": `${sheet.pitchLabel} (${sheet.pitchDeg.toFixed(1)} deg)`,
     "takeoff.area": `${Math.round(sheet.areaSqFt)} sq ft`,
     "takeoff.squares": `${sheet.squares.toFixed(2)} sq`,
