@@ -1,0 +1,15 @@
+services:
+  fieldwright:
+    build: .
+    container_name: fieldwright
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      GOOGLE_MAPS_API_KEY: "${GOOGLE_MAPS_API_KEY:-}"
+      VITE_GOOGLE_MAPS_API_KEY: "${VITE_GOOGLE_MAPS_API_KEY:-}"
+      MASTERNEX_GATEWAY_URL: "${MASTERNEX_GATEWAY_URL:-}"
+      EMAIL_WEBHOOK_URL: "${EMAIL_WEBHOOK_URL:-}"
+    restart: unless-stopped

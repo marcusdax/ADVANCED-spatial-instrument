@@ -1,0 +1,1520 @@
+import { create } from "zustand";
+import { appendRecord, merkleRoot, type EvidenceRecord } from "@/field/chain";
+import {
+  allJobs,
+  buildCustomJob,
+  computeDriftBaseline,
+  DEFAULT_FORM_TEMPLATES,
+  DEFAULT_INTEGRATION_SETTINGS,
+  DEFAULT_USER_COMPANY_PROFILE,
+  emptyWalk,
+  jobById,
+  JOBS,
+  takeoff,
+  type CaptureThumb,
+  type DelegateId,
+  type DepthReliefAnalysis,
+  type DriftBaseline,
+  type ExtractedDocument,
+  type Fix,
+  type FormSubmission,
+  type FormTemplate,
+  type HeadId,
+  type IntegrationSettings,
+  type Job,
+  type OutboxItem,
+  type PropertyAsset,
+  type QueuedEmail,
+  type SitePhoto,
+  type StageViewMode,
+  type UserCompanyProfile,
+  type ViewId,
+  type VoiceFinding,
+  type Walk,
+} from "@/field/model";
+import type { CloudPropertyInsightRecord } from "@/field/firebase";
+import { applySurfaceTheme, isValidSurfaceTheme, type SurfaceThemeId } from "@/field/surfaces";
+import {
+  createAuditEntry,
+  type AuditEventKind,
+  type AuditSyncState,
+  type CryptographicAuditEntry,
+} from "@/field/auditHistory";
+import {
+  buildSampleGeoTiffBuffer,
+  clearOrthoLayersFromIdb,
+  deleteOrthoLayerFromIdb,
+  ingestGeoTiffBuffer,
+  loadOrthoLayersFromIdb,
+  saveOrthoLayerToIdb,
+  type AerialDefectMarker,
+  type DroneOrthoLayer,
+} from "@/field/geotiff";
+import { classifyOrthoTilesWithClip } from "@/field/edgeAi";
+
+export type Packet = {
+  id: string;
+  jobId: string;
+  code: string;
+  address: string;
+  sealedAt: string;
+  merkle: string;
+  records: EvidenceRecord[];
+  tier: string;
+  squares: number;
+  areaSqFt: number;
+  pitch: string;
+  material: string;
+  bundles: number | null;
+  atlasFiled: boolean;
+  head: HeadId;
+  delegate: DelegateId;
+  stride: 1 | 2 | 4;
+  label: string;
+};
+
+type Persisted = {
+  online: boolean;
+  sunlight: boolean;
+  surfaceTheme: SurfaceThemeId;
+  view: ViewId;
+  activeJobId: string;
+  customJobs: Job[];
+  consented: string[];
+  walks: Record<string, Walk>;
+  fixes: Record<string, Fix>;
+  packets: Packet[];
+  outbox: OutboxItem[];
+  head: HeadId;
+  delegate: DelegateId;
+  stride: 1 | 2 | 4;
+  plan: boolean;
+  stageMode: StageViewMode;
+  selectedPlane: string | null;
+  unitCostPerSquare: number;
+  wasteOverride: number | null;
+  userCompanyProfile: UserCompanyProfile;
+  integrationSettings: IntegrationSettings;
+  emailOutbox: QueuedEmail[];
+  formTemplates: FormTemplate[];
+  formSubmissions: FormSubmission[];
+  auditLog: CryptographicAuditEntry[];
+  activeOrthoId: string | null;
+  orthoVisible: boolean;
+  orthoOpacity: number;
+};
+
+const KEY = "fieldwright-spatial-v2";
+
+function seedWalks(): Record<string, Walk> {
+  return Object.fromEntries(JOBS.map((job) => [job.id, emptyWalk()]));
+}
+
+function seedFixes(): Record<string, Fix> {
+  return Object.fromEntries(JOBS.map((job) => [job.id, { mode: "none" as const }]));
+}
+
+const initial: Persisted = {
+  online: typeof navigator !== "undefined" ? navigator.onLine : true,
+  sunlight: false,
+  surfaceTheme: "linen",
+  view: "ground",
+  activeJobId: JOBS[0]!.id,
+  customJobs: [],
+  consented: [],
+  walks: seedWalks(),
+  fixes: seedFixes(),
+  packets: [],
+  outbox: [],
+  head: "structnet",
+  delegate: "nnapi",
+  stride: 2,
+  plan: false,
+  stageMode: "iso",
+  selectedPlane: "n",
+  unitCostPerSquare: 145,
+  wasteOverride: null,
+  userCompanyProfile: DEFAULT_USER_COMPANY_PROFILE,
+  integrationSettings: DEFAULT_INTEGRATION_SETTINGS,
+  emailOutbox: [],
+  formTemplates: DEFAULT_FORM_TEMPLATES,
+  formSubmissions: [],
+  auditLog: [],
+  activeOrthoId: null,
+  orthoVisible: true,
+  orthoOpacity: 0.88,
+};
+
+type FieldState = Persisted & {
+  hydrated: boolean;
+  sealing: boolean;
+  sealError: string;
+  verifyNote: string;
+  flushingEmails: boolean;
+  orthoLayers: DroneOrthoLayer[];
+  orthoIngesting: boolean;
+  orthoError: string;
+  hydrate: () => void;
+  setView: (view: ViewId) => void;
+  setJob: (id: string) => void;
+  setOnline: (online: boolean) => void;
+  setSunlight: (sunlight: boolean) => void;
+  setSurfaceTheme: (theme: SurfaceThemeId) => void;
+  createParcel: (input: {
+    address: string;
+    roofArchetype: "hip" | "gable" | "deck";
+    pitchRise: number;
+    storyFt: number;
+    mapX: number;
+    mapY: number;
+    lat?: number;
+    lon?: number;
+  }) => string;
+  grantConsent: () => void;
+  addFrame: () => void;
+  addCapture: (thumb: CaptureThumb) => void;
+  addPhoto: (photo: SitePhoto) => void;
+  updatePhotoCaption: (photoId: string, caption: string) => void;
+  removePhoto: (photoId: string) => void;
+  appendPhotoToSealedPacket: (photo: SitePhoto) => Promise<void>;
+  attachVoiceFindings: (findings: VoiceFinding[]) => void;
+  removeVoiceFinding: (findingId: string) => void;
+  attachExtractedDoc: (doc: ExtractedDocument) => void;
+  removeExtractedDoc: (docId: string) => void;
+  lockDriftBaseline: (input: {
+    source: DriftBaseline["source"];
+    claimedAreaSqFt: number;
+    claimedMaterial: string;
+  }) => void;
+  clearDriftBaseline: () => void;
+  setDepthRelief: (analysis: DepthReliefAnalysis | null) => void;
+  mergeCloudHydration: (payload: {
+    customJobs?: Job[];
+    insights?: CloudPropertyInsightRecord[];
+  }) => void;
+  updatePropertyMeta: (patch: {
+    apn?: string;
+    propertyType?: PropertyAsset["propertyType"];
+    yearBuilt?: number;
+  }) => void;
+  mergeTopology: () => void;
+  confirmLabel: () => void;
+  acceptScale: (feet: number) => void;
+  setPlumb: (deg: number) => void;
+  lockClinometerPitch: (deg: number | null, bearingDeg?: number | null) => void;
+  setFieldNotes: (notes: string) => void;
+  addSam: (planeId: string, u: number, v: number) => void;
+  setHead: (head: HeadId) => void;
+  setDelegate: (delegate: DelegateId) => void;
+  setStride: (stride: 1 | 2 | 4) => void;
+  setPlan: (plan: boolean) => void;
+  setStageMode: (mode: StageViewMode) => void;
+  setSelected: (id: string) => void;
+  setFix: (fix: Fix) => void;
+  setUnitCost: (cost: number) => void;
+  setWasteOverride: (waste: number | null) => void;
+  seal: () => Promise<void>;
+  fileAtlas: (packetId: string) => void;
+  flushOutbox: () => void;
+  setVerifyNote: (note: string) => void;
+  updateUserCompanyProfile: (patch: Partial<UserCompanyProfile>) => void;
+  updateIntegrationSettings: (patch: Partial<IntegrationSettings>) => void;
+  queueEmail: (email: Omit<QueuedEmail, "id" | "createdAt" | "sentAt" | "status">) => Promise<QueuedEmail>;
+  flushEmailOutbox: () => Promise<void>;
+  removeEmail: (id: string) => void;
+  upsertFormTemplate: (template: FormTemplate) => void;
+  transferTemplateToField: (templateId: string) => void;
+  importFormTemplates: (templates: FormTemplate[]) => void;
+  deleteFormTemplate: (templateId: string) => void;
+  saveFormSubmission: (submission: FormSubmission) => void;
+  recordAuditEvent: (input: {
+    kind: AuditEventKind;
+    packetId: string;
+    jobId: string;
+    jobCode: string;
+    address: string;
+    syncState: AuditSyncState;
+    summary: string;
+    detail: string;
+    syncedAt?: string | null;
+    prevMerkle?: string | null;
+    nextMerkle?: string | null;
+    recordCount: number;
+  }) => Promise<void>;
+  ingestOrthoFile: (file: File) => Promise<DroneOrthoLayer | null>;
+  loadSampleDroneGeoTiff: () => Promise<DroneOrthoLayer | null>;
+  rescanActiveOrthoWithAi: (
+    allowDownload: boolean,
+    onProgress?: (pct: number, file?: string) => void,
+  ) => Promise<{ engine: string; durationMs: number; tilesEvaluated: number } | null>;
+  selectOrthoLayer: (id: string | null) => void;
+  setOrthoVisible: (visible: boolean) => void;
+  setOrthoOpacity: (opacity: number) => void;
+  removeOrthoLayer: (id: string) => void;
+  addOrthoDefectMarker: (
+    orthoId: string,
+    marker: Omit<AerialDefectMarker, "id" | "code" | "source">,
+  ) => void;
+  resetBook: () => void;
+};
+
+function applySunlightClass(sunlight: boolean) {
+  if (typeof document === "undefined") return;
+  document.documentElement.classList.toggle("sunlight", sunlight);
+}
+
+function persist(state: FieldState) {
+  if (typeof window === "undefined") return;
+  const data: Persisted = {
+    online: state.online,
+    sunlight: state.sunlight,
+    surfaceTheme: state.surfaceTheme,
+    view: state.view,
+    activeJobId: state.activeJobId,
+    customJobs: state.customJobs,
+    consented: state.consented,
+    walks: state.walks,
+    fixes: state.fixes,
+    packets: state.packets,
+    outbox: state.outbox,
+    head: state.head,
+    delegate: state.delegate,
+    stride: state.stride,
+    plan: state.plan,
+    stageMode: state.stageMode,
+    selectedPlane: state.selectedPlane,
+    unitCostPerSquare: state.unitCostPerSquare,
+    wasteOverride: state.wasteOverride,
+    userCompanyProfile: state.userCompanyProfile,
+    integrationSettings: state.integrationSettings,
+    emailOutbox: state.emailOutbox,
+    formTemplates: state.formTemplates,
+    formSubmissions: state.formSubmissions,
+    auditLog: state.auditLog.slice(0, 160),
+    activeOrthoId: state.activeOrthoId,
+    orthoVisible: state.orthoVisible,
+    orthoOpacity: state.orthoOpacity,
+  };
+  try {
+    window.localStorage.setItem(KEY, JSON.stringify(data));
+  } catch {
+    // Trim capture thumbnails if localStorage quota is tight on mobile
+    const trimmedWalks: Record<string, Walk> = {};
+    for (const [k, w] of Object.entries(state.walks)) {
+      trimmedWalks[k] = {
+        ...w,
+        captures: (w.captures ?? []).slice(-2),
+        photos: (w.photos ?? []).slice(-4),
+        extractedDocs: (w.extractedDocs ?? []).slice(0, 8),
+      };
+    }
+    try {
+      window.localStorage.setItem(KEY, JSON.stringify({ ...data, walks: trimmedWalks }));
+    } catch {
+      // Ignore quota errors cleanly
+    }
+  }
+}
+
+function walkOf(state: Persisted, id = state.activeJobId): Walk {
+  return { ...emptyWalk(), ...(state.walks[id] ?? {}) };
+}
+
+export const useField = create<FieldState>((set, get) => ({
+  ...initial,
+  hydrated: false,
+  sealing: false,
+  sealError: "",
+  verifyNote: "",
+  flushingEmails: false,
+  orthoLayers: [],
+  orthoIngesting: false,
+  orthoError: "",
+  hydrate: () => {
+    if (typeof window === "undefined" || get().hydrated) return;
+    try {
+      const raw = window.localStorage.getItem(KEY) ?? window.localStorage.getItem("fieldwright-spatial-v1");
+      if (!raw) {
+        applySurfaceTheme(initial.surfaceTheme);
+        set({ hydrated: true, online: navigator.onLine });
+      } else {
+        const saved = JSON.parse(raw) as Partial<Persisted>;
+        const sunlight = Boolean(saved.sunlight);
+        const surfaceTheme = isValidSurfaceTheme(saved.surfaceTheme) ? saved.surfaceTheme : initial.surfaceTheme;
+        applySunlightClass(sunlight);
+        applySurfaceTheme(surfaceTheme);
+        const customJobs = Array.isArray(saved.customJobs) ? saved.customJobs : [];
+        const seededWalks = Object.fromEntries(allJobs(customJobs).map((j) => [j.id, emptyWalk()]));
+        const mergedWalks: Record<string, Walk> = { ...seededWalks };
+        for (const [k, v] of Object.entries(saved.walks ?? {})) {
+          mergedWalks[k] = { ...emptyWalk(), ...v };
+        }
+        const seededFixes = Object.fromEntries(allJobs(customJobs).map((j) => [j.id, { mode: "none" as const }]));
+        set({
+          ...initial,
+          ...saved,
+          surfaceTheme,
+          customJobs,
+          walks: mergedWalks,
+          fixes: { ...seededFixes, ...saved.fixes },
+          outbox: Array.isArray(saved.outbox) ? saved.outbox : [],
+          userCompanyProfile: { ...DEFAULT_USER_COMPANY_PROFILE, ...(saved.userCompanyProfile ?? {}) },
+          integrationSettings: { ...DEFAULT_INTEGRATION_SETTINGS, ...(saved.integrationSettings ?? {}) },
+          emailOutbox: Array.isArray(saved.emailOutbox) ? saved.emailOutbox : [],
+          formTemplates:
+            Array.isArray(saved.formTemplates) && saved.formTemplates.length > 0
+              ? saved.formTemplates
+              : DEFAULT_FORM_TEMPLATES,
+          formSubmissions: Array.isArray(saved.formSubmissions) ? saved.formSubmissions : [],
+          auditLog: Array.isArray(saved.auditLog) ? saved.auditLog : [],
+          activeOrthoId: saved.activeOrthoId ?? null,
+          orthoVisible: saved.orthoVisible ?? true,
+          orthoOpacity: typeof saved.orthoOpacity === "number" ? saved.orthoOpacity : 0.88,
+          stageMode: saved.stageMode ?? (saved.plan ? "plan" : "iso"),
+          hydrated: true,
+        });
+      }
+      // Hydrate offline GeoTIFF orthomosaics asynchronously from IndexedDB
+      void loadOrthoLayersFromIdb().then((layers) => {
+        if (layers.length === 0) return;
+        const currentActive = get().activeOrthoId;
+        const validActive = currentActive && layers.some((l) => l.id === currentActive) ? currentActive : layers[0]!.id;
+        set({ orthoLayers: layers, activeOrthoId: validActive });
+      });
+    } catch {
+      set({ hydrated: true });
+    }
+  },
+  setView: (view) => {
+    set({ view });
+    persist(get());
+  },
+  setJob: (id) => {
+    const state = get();
+    const job = jobById(id, state.customJobs);
+    set({
+      activeJobId: id,
+      selectedPlane: job.planes[0]?.id ?? null,
+      view: "survey",
+      sealError: "",
+      wasteOverride: null,
+    });
+    persist(get());
+  },
+  setOnline: (online) => {
+    set({ online });
+    persist(get());
+  },
+  setSunlight: (sunlight) => {
+    applySunlightClass(sunlight);
+    set({ sunlight });
+    persist(get());
+  },
+  setSurfaceTheme: (surfaceTheme) => {
+    applySurfaceTheme(surfaceTheme);
+    set({ surfaceTheme });
+    persist(get());
+  },
+  createParcel: (input) => {
+    const state = get();
+    const job = buildCustomJob({ ...input, count: state.customJobs.length });
+    const fix: Fix =
+      input.lat != null && input.lon != null
+        ? { mode: "gnss", lat: input.lat, lon: input.lon, accuracyM: 6 }
+        : { mode: "manual" };
+    set({
+      customJobs: [job, ...state.customJobs],
+      walks: { ...state.walks, [job.id]: emptyWalk() },
+      fixes: { ...state.fixes, [job.id]: fix },
+      activeJobId: job.id,
+      selectedPlane: job.planes[0]?.id ?? null,
+      view: "survey",
+      sealError: "",
+      wasteOverride: null,
+    });
+    persist(get());
+    return job.id;
+  },
+  grantConsent: () => {
+    const id = get().activeJobId;
+    if (get().consented.includes(id)) return;
+    set({ consented: [...get().consented, id] });
+    persist(get());
+  },
+  addFrame: () => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    if (!state.consented.includes(job.id)) return;
+    const walk = walkOf(state);
+    if (walk.frames >= job.frameTarget) return;
+    set({
+      walks: { ...state.walks, [job.id]: { ...walk, frames: walk.frames + 1 } },
+    });
+    persist(get());
+  },
+  addCapture: (thumb) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    if (!state.consented.includes(job.id)) return;
+    const walk = walkOf(state);
+    const nextCaptures = [...(walk.captures ?? []), thumb].slice(-8);
+    const nextFrames = Math.min(job.frameTarget, walk.frames + 1);
+    set({
+      walks: {
+        ...state.walks,
+        [job.id]: {
+          ...walk,
+          frames: nextFrames,
+          captures: nextCaptures,
+        },
+      },
+    });
+    persist(get());
+  },
+  addPhoto: (photo) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    const walk = walkOf(state);
+    const nextPhotos = [...(walk.photos ?? []), photo].slice(-16);
+    set({
+      walks: {
+        ...state.walks,
+        [job.id]: {
+          ...walk,
+          photos: nextPhotos,
+        },
+      },
+    });
+    persist(get());
+  },
+  updatePhotoCaption: (photoId, caption) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    const walk = walkOf(state);
+    const nextPhotos = (walk.photos ?? []).map((p) => (p.id === photoId ? { ...p, caption } : p));
+    set({
+      walks: {
+        ...state.walks,
+        [job.id]: {
+          ...walk,
+          photos: nextPhotos,
+        },
+      },
+    });
+    persist(get());
+  },
+  removePhoto: (photoId) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    if (state.packets.some((p) => p.jobId === job.id)) return;
+    const walk = walkOf(state);
+    const nextPhotos = (walk.photos ?? []).filter((p) => p.id !== photoId);
+    set({
+      walks: {
+        ...state.walks,
+        [job.id]: {
+          ...walk,
+          photos: nextPhotos,
+        },
+      },
+    });
+    persist(get());
+  },
+  appendPhotoToSealedPacket: async (photo) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    const existingPacket = state.packets.find((p) => p.jobId === job.id);
+    const walk = walkOf(state);
+    const nextPhotos = [...(walk.photos ?? []), photo].slice(-16);
+
+    if (!existingPacket) {
+      set({
+        walks: {
+          ...state.walks,
+          [job.id]: {
+            ...walk,
+            photos: nextPhotos,
+          },
+        },
+      });
+      persist(get());
+      return;
+    }
+
+    const lastRec = existingPacket.records[existingPacket.records.length - 1] ?? null;
+    const photoRec = await appendRecord(
+      lastRec,
+      "PHOTO",
+      {
+        photoId: photo.id,
+        seq: photo.seq,
+        source: photo.source,
+        filename: photo.filename,
+        sha256: photo.sha256,
+        lat: photo.lat ?? job.lat,
+        lon: photo.lon ?? job.lon,
+        pitchDeg: photo.pitchDeg ?? 0,
+        bearingDeg: photo.bearingDeg ?? 0,
+        caption: photo.caption || "",
+      },
+      photo.at,
+    );
+    const nextRecords = [...existingPacket.records, photoRec];
+    const nextMerkle = await merkleRoot(nextRecords.map((r) => r.hash));
+    const updatedPacket: Packet = {
+      ...existingPacket,
+      records: nextRecords,
+      merkle: nextMerkle,
+    };
+
+    const prevAudit = get().auditLog[0] ?? null;
+    const isOnline = get().online;
+    const auditEntry = await createAuditEntry(prevAudit, {
+      at: photo.at,
+      syncedAt: isOnline ? photo.at : null,
+      kind: "photo_appended",
+      packetId: existingPacket.id,
+      jobId: job.id,
+      jobCode: job.code,
+      address: job.address,
+      onlineAtEvent: isOnline,
+      syncState: isOnline ? "synced" : "queued",
+      summary: `Appended ${photo.filename} (seq #${photoRec.seq})`,
+      detail: `SHA-256 photo plate hashed into sealed chain (${photo.sha256.slice(0, 12)}...).`,
+      prevMerkle: existingPacket.merkle,
+      nextMerkle,
+      recordCount: nextRecords.length,
+    });
+
+    const appendOutbox: OutboxItem = {
+      id: `obx-photo-${photo.id}`,
+      kind: "seal",
+      jobCode: job.code,
+      createdAt: photo.at,
+      bytes: photo.filename.length + 512,
+      status: isOnline ? "synced" : "queued",
+      summary: `Photo #${photoRec.seq} appended · ${nextMerkle.slice(0, 12)}`,
+    };
+
+    set({
+      walks: {
+        ...get().walks,
+        [job.id]: {
+          ...walk,
+          photos: nextPhotos,
+        },
+      },
+      packets: get().packets.map((p) => (p.id === existingPacket.id ? updatedPacket : p)),
+      outbox: [appendOutbox, ...get().outbox],
+      auditLog: [auditEntry, ...get().auditLog].slice(0, 160),
+    });
+    persist(get());
+  },
+  attachVoiceFindings: (findings) => {
+    if (findings.length === 0) return;
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    const walk = walkOf(state);
+    const existing = walk.voiceFindings ?? [];
+    const seenKeys = new Set(existing.map((f) => `${f.planeId}:${f.label.toLowerCase()}`));
+    const fresh = findings.filter((f) => !seenKeys.has(`${f.planeId}:${f.label.toLowerCase()}`));
+    if (fresh.length === 0) return;
+    const next = [...existing, ...fresh].slice(-24);
+    set({
+      walks: {
+        ...state.walks,
+        [job.id]: {
+          ...walk,
+          voiceFindings: next,
+        },
+      },
+    });
+    persist(get());
+  },
+  removeVoiceFinding: (findingId) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    if (state.packets.some((p) => p.jobId === job.id)) return;
+    const walk = walkOf(state);
+    const next = (walk.voiceFindings ?? []).filter((f) => f.id !== findingId);
+    set({
+      walks: {
+        ...state.walks,
+        [job.id]: {
+          ...walk,
+          voiceFindings: next,
+        },
+      },
+    });
+    persist(get());
+  },
+  attachExtractedDoc: (doc) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    const walk = walkOf(state);
+    const existing = walk.extractedDocs ?? [];
+    const deduped = existing.filter((d) => d.sha256 !== doc.sha256 || d.docType !== doc.docType);
+    const next = [doc, ...deduped].slice(0, 16);
+    set({
+      walks: {
+        ...state.walks,
+        [job.id]: {
+          ...walk,
+          extractedDocs: next,
+        },
+      },
+    });
+    persist(get());
+  },
+  removeExtractedDoc: (docId) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    const walk = walkOf(state);
+    const next = (walk.extractedDocs ?? []).filter((d) => d.id !== docId);
+    set({
+      walks: {
+        ...state.walks,
+        [job.id]: {
+          ...walk,
+          extractedDocs: next,
+        },
+      },
+    });
+    persist(get());
+  },
+  lockDriftBaseline: (input) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    const walk = walkOf(state);
+    const sheet = takeoff(job, walk, state.wasteOverride);
+    const measuredArea = sheet.areaSqFt > 0 ? sheet.areaSqFt : job.footprint.w * job.footprint.d;
+    const measuredMaterial = walk.ocrConfirmed ? job.truthLabel : job.material;
+    const baseline = computeDriftBaseline({
+      source: input.source,
+      claimedAreaSqFt: input.claimedAreaSqFt,
+      claimedMaterial: input.claimedMaterial,
+      measuredAreaSqFt: measuredArea,
+      measuredMaterial,
+    });
+    set({
+      walks: {
+        ...state.walks,
+        [job.id]: {
+          ...walk,
+          driftBaseline: baseline,
+        },
+      },
+    });
+    persist(get());
+  },
+  clearDriftBaseline: () => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    const walk = walkOf(state);
+    set({
+      walks: {
+        ...state.walks,
+        [job.id]: {
+          ...walk,
+          driftBaseline: null,
+        },
+      },
+    });
+    persist(get());
+  },
+  setDepthRelief: (analysis) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    const walk = walkOf(state);
+    set({
+      walks: {
+        ...state.walks,
+        [job.id]: {
+          ...walk,
+          depthRelief: analysis,
+        },
+      },
+    });
+    persist(get());
+  },
+  mergeCloudHydration: (payload) => {
+    const state = get();
+    let nextCustomJobs = [...state.customJobs];
+    const nextWalks: Record<string, Walk> = { ...state.walks };
+    const nextFixes: Record<string, Fix> = { ...state.fixes };
+
+    if (Array.isArray(payload.customJobs)) {
+      const existingIds = new Set(allJobs(nextCustomJobs).map((j) => j.id));
+      for (const remoteJob of payload.customJobs) {
+        if (!existingIds.has(remoteJob.id)) {
+          nextCustomJobs = [remoteJob, ...nextCustomJobs];
+          existingIds.add(remoteJob.id);
+          if (!nextWalks[remoteJob.id]) nextWalks[remoteJob.id] = emptyWalk();
+          if (!nextFixes[remoteJob.id]) nextFixes[remoteJob.id] = { mode: "manual" };
+        }
+      }
+    }
+
+    if (Array.isArray(payload.insights)) {
+      for (const ins of payload.insights) {
+        const curWalk = { ...emptyWalk(), ...(nextWalks[ins.jobId] ?? {}) };
+        const curMeta = curWalk.propertyMeta ?? {};
+        const mergedMeta = {
+          propertyType: curMeta.propertyType ?? ins.propertyType,
+          apn: curMeta.apn || (ins.apn ? ins.apn : undefined),
+          yearBuilt: curMeta.yearBuilt ?? (ins.yearBuilt > 0 ? ins.yearBuilt : undefined),
+        };
+        const mergedDrift =
+          curWalk.driftBaseline ??
+          (ins.hasDriftBaseline && ins.driftSource !== "none"
+            ? {
+                baselineId: `cloud-${ins.jobId}`,
+                lockedAt: new Date().toISOString(),
+                source: ins.driftSource,
+                claimedAreaSqFt: ins.claimedAreaSqFt,
+                claimedMaterial: ins.claimedMaterial,
+                measuredAreaSqFt: ins.measuredAreaSqFt,
+                areaDeltaPct: ins.areaDeltaPct,
+                materialMismatch: ins.materialMismatch,
+              }
+            : null);
+        const mergedDepth =
+          curWalk.depthRelief ??
+          (ins.depthReliefScore > 0
+            ? {
+                id: `cloud-depth-${ins.jobId}`,
+                analyzedAt: new Date().toISOString(),
+                engine: "Synced from Firestore Vault",
+                reliefScore: ins.depthReliefScore,
+                sagIndexPct: Number(Math.max(1.5, ((100 - ins.depthReliefScore) / 1.45)).toFixed(1)),
+                pondingRisk: ins.pondingRisk,
+                summary: `Cloud-restored deck relief score (${ins.depthReliefScore}/100 · ponding risk: ${ins.pondingRisk}).`,
+                photoSeq: null,
+              }
+            : null);
+        nextWalks[ins.jobId] = {
+          ...curWalk,
+          propertyMeta: mergedMeta,
+          driftBaseline: mergedDrift,
+          depthRelief: mergedDepth,
+        };
+      }
+    }
+
+    set({
+      customJobs: nextCustomJobs,
+      walks: nextWalks,
+      fixes: nextFixes,
+    });
+    persist(get());
+  },
+  updatePropertyMeta: (patch) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    const walk = walkOf(state);
+    set({
+      walks: {
+        ...state.walks,
+        [job.id]: {
+          ...walk,
+          propertyMeta: {
+            ...(walk.propertyMeta ?? {}),
+            ...patch,
+          },
+        },
+      },
+    });
+    persist(get());
+  },
+  mergeTopology: () => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    const walk = walkOf(state);
+    if (!job.needsMerge || walk.frames < 4) return;
+    set({ walks: { ...state.walks, [job.id]: { ...walk, merged: true } }, selectedPlane: "e" });
+    persist(get());
+  },
+  confirmLabel: () => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    const walk = walkOf(state);
+    set({ walks: { ...state.walks, [job.id]: { ...walk, ocrConfirmed: true } } });
+    persist(get());
+  },
+  acceptScale: (feetVal) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    const walk = walkOf(state);
+    const scaleFt = Number.isFinite(feetVal) && feetVal > 2 && feetVal < 80 ? feetVal : job.storyFt;
+    set({ walks: { ...state.walks, [job.id]: { ...walk, scaleFt } } });
+    persist(get());
+  },
+  setPlumb: (deg) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    const walk = walkOf(state);
+    set({ walks: { ...state.walks, [job.id]: { ...walk, plumb: deg } } });
+    persist(get());
+  },
+  lockClinometerPitch: (deg, bearingDeg = null) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    const walk = walkOf(state);
+    set({
+      walks: {
+        ...state.walks,
+        [job.id]: {
+          ...walk,
+          pitchMeasuredDeg: deg,
+          compassBearingDeg: bearingDeg ?? walk.compassBearingDeg ?? null,
+        },
+      },
+    });
+    persist(get());
+  },
+  setFieldNotes: (notes) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    const walk = walkOf(state);
+    set({
+      walks: { ...state.walks, [job.id]: { ...walk, fieldNotes: notes } },
+    });
+    persist(get());
+  },
+  addSam: (planeId, u, v) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    const walk = walkOf(state);
+    const sam = [...walk.sam, { planeId, u, v }].slice(-8);
+    set({ walks: { ...state.walks, [job.id]: { ...walk, sam } }, selectedPlane: planeId });
+    persist(get());
+  },
+  setHead: (head) => {
+    set({ head });
+    persist(get());
+  },
+  setDelegate: (delegate) => {
+    set({ delegate });
+    persist(get());
+  },
+  setStride: (stride) => {
+    set({ stride });
+    persist(get());
+  },
+  setPlan: (plan) => {
+    set({ plan, stageMode: plan ? "plan" : "iso" });
+    persist(get());
+  },
+  setStageMode: (stageMode) => {
+    set({ stageMode, plan: stageMode === "plan" });
+    persist(get());
+  },
+  setSelected: (id) => set({ selectedPlane: id }),
+  setFix: (fix) => {
+    const id = get().activeJobId;
+    set({ fixes: { ...get().fixes, [id]: fix } });
+    persist(get());
+  },
+  setUnitCost: (unitCostPerSquare) => {
+    set({ unitCostPerSquare: Math.max(20, Math.min(2000, unitCostPerSquare)) });
+    persist(get());
+  },
+  setWasteOverride: (wasteOverride) => {
+    set({ wasteOverride });
+    persist(get());
+  },
+  seal: async () => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    if (state.packets.some((p) => p.jobId === job.id)) return;
+    set({ sealing: true, sealError: "" });
+    try {
+      const walk = walkOf(state);
+      const fix = state.fixes[job.id] ?? { mode: "none" as const };
+      const sheet = takeoff(job, walk, state.wasteOverride);
+      const at = new Date().toISOString();
+      const records: EvidenceRecord[] = [];
+      let cursor: EvidenceRecord | null = null;
+      cursor = await appendRecord(
+        cursor,
+        "CONSENT",
+        {
+          job: job.code,
+          scope: "roof geometry, surface condition, material label",
+          faces: false,
+        },
+        at,
+      );
+      records.push(cursor);
+      cursor = await appendRecord(
+        cursor,
+        "CAPTURE",
+        {
+          frames: walk.frames,
+          captures: (walk.captures ?? []).length,
+          photos: (walk.photos ?? []).length,
+          head: state.head,
+          delegate: state.delegate,
+          stride: state.stride,
+          plan: state.plan,
+        },
+        at,
+      );
+      records.push(cursor);
+      for (const photo of walk.photos ?? []) {
+        cursor = await appendRecord(
+          cursor,
+          "PHOTO",
+          {
+            photoId: photo.id,
+            seq: photo.seq,
+            source: photo.source,
+            filename: photo.filename,
+            sha256: photo.sha256,
+            lat: photo.lat ?? (fix.mode === "gnss" ? (fix.lat ?? job.lat) : job.lat),
+            lon: photo.lon ?? (fix.mode === "gnss" ? (fix.lon ?? job.lon) : job.lon),
+            pitchDeg: photo.pitchDeg ?? 0,
+            bearingDeg: photo.bearingDeg ?? 0,
+            caption: photo.caption || "",
+          },
+          photo.at,
+        );
+        records.push(cursor);
+      }
+      for (const vf of walk.voiceFindings ?? []) {
+        cursor = await appendRecord(
+          cursor,
+          "VOICE_FINDING",
+          {
+            findingId: vf.id,
+            planeId: vf.planeId,
+            label: vf.label,
+            category: vf.category,
+            severity: vf.severity,
+            confidence: Number(vf.confidence.toFixed(2)),
+            detail: vf.detail,
+          },
+          vf.capturedAt,
+        );
+        records.push(cursor);
+      }
+      for (const doc of walk.extractedDocs ?? []) {
+        cursor = await appendRecord(
+          cursor,
+          "OCR_DOC",
+          {
+            docId: doc.id,
+            docType: doc.docType,
+            filename: doc.filename,
+            sha256: doc.sha256,
+            sourceEngine: doc.sourceEngine,
+            confidence: Number(doc.confidence.toFixed(2)),
+          },
+          doc.extractedAt,
+        );
+        records.push(cursor);
+      }
+      if (walk.driftBaseline) {
+        cursor = await appendRecord(
+          cursor,
+          "DRIFT_BASELINE",
+          {
+            baselineId: walk.driftBaseline.baselineId,
+            source: walk.driftBaseline.source,
+            claimedAreaSqFt: walk.driftBaseline.claimedAreaSqFt,
+            measuredAreaSqFt: walk.driftBaseline.measuredAreaSqFt,
+            areaDeltaPct: walk.driftBaseline.areaDeltaPct,
+            materialMismatch: walk.driftBaseline.materialMismatch,
+          },
+          walk.driftBaseline.lockedAt,
+        );
+        records.push(cursor);
+      }
+      if (walk.depthRelief) {
+        cursor = await appendRecord(
+          cursor,
+          "DEPTH_RELIEF",
+          {
+            reliefScore: walk.depthRelief.reliefScore,
+            sagIndexPct: walk.depthRelief.sagIndexPct,
+            pondingRisk: walk.depthRelief.pondingRisk,
+            engine: walk.depthRelief.engine,
+            photoSeq: walk.depthRelief.photoSeq ?? 0,
+          },
+          walk.depthRelief.analyzedAt,
+        );
+        records.push(cursor);
+      }
+      cursor = await appendRecord(
+        cursor,
+        "ATTEST",
+        {
+          pitch: sheet.pitchLabel,
+          pitchDeg: Number(sheet.pitchDeg.toFixed(1)),
+          squares: Number(sheet.squares.toFixed(2)),
+          area: Math.round(sheet.areaSqFt),
+          scaleFt: walk.scaleFt ?? 0,
+          site: fix.mode,
+          plumbDeg: Number(walk.plumb.toFixed(2)),
+          notesLen: (walk.fieldNotes ?? "").trim().length,
+        },
+        at,
+      );
+      records.push(cursor);
+      if (walk.ocrConfirmed) {
+        cursor = await appendRecord(cursor, "CORRECTION", { from: job.misread, to: job.truthLabel }, at);
+        records.push(cursor);
+      }
+      cursor = await appendRecord(
+        cursor,
+        "CUSTODY",
+        {
+          holder: "on-device sample book",
+          transmitted: state.online,
+          offlineSealed: !state.online,
+        },
+        at,
+      );
+      records.push(cursor);
+      const root = await merkleRoot(records.map((r) => r.hash));
+      cursor = await appendRecord(
+        cursor,
+        "SEAL",
+        { tier: "Verified by AUCTUM", merkle: root.slice(0, 16), demo: true },
+        at,
+      );
+      records.push(cursor);
+      const merkle = await merkleRoot(records.map((r) => r.hash));
+      const packet: Packet = {
+        id: `pkt-${job.id}-${Date.now()}`,
+        jobId: job.id,
+        code: job.code,
+        address: job.address,
+        sealedAt: at,
+        merkle,
+        records,
+        tier: "Verified by AUCTUM",
+        squares: sheet.squares,
+        areaSqFt: sheet.areaSqFt,
+        pitch: sheet.pitchLabel,
+        material: job.material,
+        bundles: sheet.bundles,
+        atlasFiled: false,
+        head: state.head,
+        delegate: state.delegate,
+        stride: state.stride,
+        label: job.truthLabel,
+      };
+      const outboxEntry: OutboxItem = {
+        id: `obx-${packet.id}`,
+        kind: "seal",
+        jobCode: job.code,
+        createdAt: at,
+        bytes: JSON.stringify(packet).length,
+        status: state.online ? "synced" : "queued",
+        summary: `${packet.squares.toFixed(2)} sq · ${packet.merkle.slice(0, 12)}`,
+      };
+      const prevAudit = get().auditLog[0] ?? null;
+      const sealAudit = await createAuditEntry(prevAudit, {
+        at,
+        syncedAt: state.online ? at : null,
+        kind: "packet_sealed",
+        packetId: packet.id,
+        jobId: job.id,
+        jobCode: job.code,
+        address: job.address,
+        onlineAtEvent: state.online,
+        syncState: state.online ? "synced" : "queued",
+        summary: `Sealed ${packet.records.length} records (${packet.squares.toFixed(2)} sq)`,
+        detail: state.online
+          ? "Packet sealed with SHA-256 chain and dispatched immediately."
+          : "Sealed offline in dead zone; queued locally until connectivity returns.",
+        prevMerkle: null,
+        nextMerkle: packet.merkle,
+        recordCount: packet.records.length,
+      });
+      set({
+        packets: [packet, ...get().packets],
+        outbox: [outboxEntry, ...get().outbox],
+        auditLog: [sealAudit, ...get().auditLog].slice(0, 160),
+        sealing: false,
+        view: "vault",
+      });
+      persist(get());
+    } catch (error) {
+      set({
+        sealing: false,
+        sealError: error instanceof Error ? error.message : "Seal failed.",
+      });
+    }
+  },
+  fileAtlas: (packetId) => {
+    const state = get();
+    const target = state.packets.find((p) => p.id === packetId);
+    const at = new Date().toISOString();
+    const outboxEntry: OutboxItem | null = target
+      ? {
+          id: `obx-atlas-${target.id}`,
+          kind: "atlas",
+          jobCode: target.code,
+          createdAt: at,
+          bytes: 1840,
+          status: state.online ? "synced" : "queued",
+          summary: `Atlas draft · ${target.squares.toFixed(2)} sq · ${target.material}`,
+        }
+      : null;
+    set({
+      packets: state.packets.map((p) => (p.id === packetId ? { ...p, atlasFiled: true } : p)),
+      outbox: outboxEntry ? [outboxEntry, ...state.outbox] : state.outbox,
+    });
+    persist(get());
+    if (target) {
+      void get().recordAuditEvent({
+        kind: "atlas_filed",
+        packetId: target.id,
+        jobId: target.jobId,
+        jobCode: target.code,
+        address: target.address,
+        syncState: state.online ? "synced" : "queued",
+        syncedAt: state.online ? at : null,
+        summary: state.online ? "Filed takeoff dossier to Atlas desk" : "Queued Atlas filing offline",
+        detail: `${target.squares.toFixed(2)} sq · ${target.material} · ${target.pitch}`,
+        prevMerkle: target.merkle,
+        nextMerkle: target.merkle,
+        recordCount: target.records.length,
+      });
+    }
+  },
+  flushOutbox: () => {
+    const state = get();
+    if (!state.online) return;
+    const queued = state.outbox.filter((item) => item.status === "queued");
+    const syncedAt = new Date().toISOString();
+    set({
+      outbox: state.outbox.map((item) => ({ ...item, status: "synced" })),
+    });
+    persist(get());
+    for (const item of queued) {
+      const matched =
+        state.packets.find((p) => p.code === item.jobCode) ??
+        state.packets[0] ??
+        null;
+      void get().recordAuditEvent({
+        kind: "sync_flushed",
+        packetId: matched?.id ?? item.id,
+        jobId: matched?.jobId ?? item.jobCode.toLowerCase(),
+        jobCode: item.jobCode,
+        address: matched?.address ?? "Queued field packet",
+        syncState: "synced",
+        syncedAt,
+        summary: `Flushed offline ${item.kind} item to Atlas relay`,
+        detail: `${item.summary} (${item.bytes} bytes)`,
+        prevMerkle: matched?.merkle ?? null,
+        nextMerkle: matched?.merkle ?? null,
+        recordCount: matched?.records.length ?? 0,
+      });
+    }
+  },
+  setVerifyNote: (note) => set({ verifyNote: note }),
+  updateUserCompanyProfile: (patch) => {
+    set({
+      userCompanyProfile: { ...get().userCompanyProfile, ...patch },
+    });
+    persist(get());
+  },
+  updateIntegrationSettings: (patch) => {
+    set({
+      integrationSettings: { ...get().integrationSettings, ...patch },
+    });
+    persist(get());
+  },
+  queueEmail: async (input) => {
+    const now = new Date().toISOString();
+    const item: QueuedEmail = {
+      ...input,
+      id: `eml-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: now,
+      sentAt: null,
+      status: "queued",
+      dispatchDetail: get().online
+        ? "Dispatching..."
+        : "Queued offline — waiting for signal to return.",
+    };
+    set({
+      emailOutbox: [item, ...get().emailOutbox].slice(0, 40),
+    });
+    persist(get());
+    if (get().online) {
+      await get().flushEmailOutbox();
+      return get().emailOutbox.find((e) => e.id === item.id) ?? item;
+    }
+    return item;
+  },
+  flushEmailOutbox: async () => {
+    const state = get();
+    if (!state.online || state.flushingEmails) return;
+    const pending = state.emailOutbox.filter((e) => e.status === "queued" || e.status === "error");
+    if (pending.length === 0) return;
+
+    set({ flushingEmails: true });
+    try {
+      const updates: Record<string, Partial<QueuedEmail>> = {};
+      for (const email of pending) {
+        try {
+          const resp = await fetch("/api/email/dispatch", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              to: email.to,
+              cc: email.cc,
+              subject: email.subject,
+              body: email.body,
+              jobCode: email.jobCode,
+              attachmentKind: email.attachmentKind,
+              attachmentNames: email.attachmentNames,
+              fromName: state.userCompanyProfile.inspectorName,
+              fromEmail: state.userCompanyProfile.replyToEmail || state.userCompanyProfile.companyEmail,
+              companyName: state.userCompanyProfile.companyName,
+            }),
+          });
+          const data = (await resp.json()) as {
+            status?: "dispatched" | "prepared_eml";
+            detail?: string;
+            emlContent?: string;
+            error?: string;
+          };
+          if (!resp.ok) {
+            updates[email.id] = {
+              status: "error",
+              dispatchDetail: data.error || `HTTP ${resp.status}`,
+            };
+          } else {
+            updates[email.id] = {
+              status: data.status === "dispatched" ? "dispatched" : "prepared_eml",
+              sentAt: new Date().toISOString(),
+              dispatchDetail: data.detail || "Processed via server email relay.",
+              emlContent: data.emlContent,
+            };
+          }
+        } catch (err) {
+          updates[email.id] = {
+            status: "queued",
+            dispatchDetail: err instanceof Error ? err.message : "Network unavailable — kept in queue.",
+          };
+        }
+      }
+      set({
+        emailOutbox: get().emailOutbox.map((e) => (updates[e.id] ? { ...e, ...updates[e.id] } : e)),
+        flushingEmails: false,
+      });
+      persist(get());
+    } finally {
+      if (get().flushingEmails) {
+        set({ flushingEmails: false });
+      }
+    }
+  },
+  removeEmail: (id) => {
+    set({
+      emailOutbox: get().emailOutbox.filter((e) => e.id !== id),
+    });
+    persist(get());
+  },
+  upsertFormTemplate: (template) => {
+    const existing = get().formTemplates;
+    const exists = existing.some((t) => t.id === template.id);
+    const next = exists
+      ? existing.map((t) => (t.id === template.id ? template : t))
+      : [template, ...existing];
+    set({ formTemplates: next });
+    persist(get());
+  },
+  transferTemplateToField: (templateId) => {
+    const now = new Date().toISOString();
+    const deviceTag = get().integrationSettings.pairedDeviceTag || "FIELDWRIGHT-HANDSET-01";
+    set({
+      formTemplates: get().formTemplates.map((t) =>
+        t.id === templateId
+          ? {
+              ...t,
+              transferredToField: true,
+              pairedDeviceTag: deviceTag,
+              version: t.version + 1,
+              updatedAt: now,
+            }
+          : t,
+      ),
+    });
+    persist(get());
+  },
+  importFormTemplates: (incoming) => {
+    if (!Array.isArray(incoming) || incoming.length === 0) return;
+    const map = new Map(get().formTemplates.map((t) => [t.id, t]));
+    for (const tpl of incoming) {
+      if (tpl?.id && tpl?.title && Array.isArray(tpl.fields)) {
+        map.set(tpl.id, { ...tpl, transferredToField: true });
+      }
+    }
+    set({ formTemplates: Array.from(map.values()) });
+    persist(get());
+  },
+  deleteFormTemplate: (templateId) => {
+    set({
+      formTemplates: get().formTemplates.filter((t) => t.id !== templateId),
+    });
+    persist(get());
+  },
+  saveFormSubmission: (submission) => {
+    const existing = get().formSubmissions;
+    const exists = existing.some((s) => s.id === submission.id);
+    const next = exists
+      ? existing.map((s) => (s.id === submission.id ? submission : s))
+      : [submission, ...existing];
+    set({ formSubmissions: next.slice(0, 60) });
+    persist(get());
+  },
+  recordAuditEvent: async (input) => {
+    const prevAudit = get().auditLog[0] ?? null;
+    const entry = await createAuditEntry(prevAudit, {
+      ...input,
+      onlineAtEvent: get().online,
+    });
+    set({
+      auditLog: [entry, ...get().auditLog].slice(0, 160),
+    });
+    persist(get());
+  },
+  ingestOrthoFile: async (file) => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    set({ orthoIngesting: true, orthoError: "" });
+    try {
+      const buffer = await file.arrayBuffer();
+      const layer = await ingestGeoTiffBuffer(buffer, file.name, job);
+      await saveOrthoLayerToIdb(layer);
+      set({
+        orthoLayers: [layer, ...get().orthoLayers].slice(0, 8),
+        activeOrthoId: layer.id,
+        orthoVisible: true,
+        orthoIngesting: false,
+      });
+      persist(get());
+
+      const sealedPacket = get().packets.find((p) => p.jobId === job.id);
+      if (sealedPacket) {
+        void get().recordAuditEvent({
+          kind: "ortho_ingested",
+          packetId: sealedPacket.id,
+          jobId: job.id,
+          jobCode: job.code,
+          address: job.address,
+          syncState: get().online ? "synced" : "offline_local",
+          syncedAt: get().online ? new Date().toISOString() : null,
+          summary: `Linked GeoTIFF ${layer.filename} (${layer.gsdCmPerPx} cm/px)`,
+          detail: `${layer.sourceWidth}×${layer.sourceHeight} px · ${layer.crsLabel} · SHA-256 ${layer.sha256.slice(0, 12)}...`,
+          prevMerkle: sealedPacket.merkle,
+          nextMerkle: sealedPacket.merkle,
+          recordCount: sealedPacket.records.length,
+        });
+      }
+      return layer;
+    } catch (err) {
+      set({
+        orthoIngesting: false,
+        orthoError:
+          err instanceof Error
+            ? `GeoTIFF decode error: ${err.message}`
+            : "Unable to parse GeoTIFF orthomosaic file.",
+      });
+      return null;
+    }
+  },
+  loadSampleDroneGeoTiff: async () => {
+    const state = get();
+    const job = jobById(state.activeJobId, state.customJobs);
+    const buffer = buildSampleGeoTiffBuffer(job);
+    const file = new File([buffer], `${job.code.toLowerCase()}-drone-ortho.tif`, {
+      type: "image/tiff",
+    });
+    return get().ingestOrthoFile(file);
+  },
+  rescanActiveOrthoWithAi: async (allowDownload, onProgress) => {
+    const state = get();
+    const target = state.orthoLayers.find((l) => l.id === state.activeOrthoId) ?? state.orthoLayers[0] ?? null;
+    if (!target) return null;
+    const res = await classifyOrthoTilesWithClip(target, allowDownload, onProgress);
+    const updated: DroneOrthoLayer = {
+      ...target,
+      defects: res.defects,
+      scanEngine: res.engine,
+      scanMs: res.durationMs,
+    };
+    await saveOrthoLayerToIdb(updated);
+    set({
+      orthoLayers: get().orthoLayers.map((l) => (l.id === target.id ? updated : l)),
+    });
+    return {
+      engine: res.engine,
+      durationMs: res.durationMs,
+      tilesEvaluated: res.tilesEvaluated,
+    };
+  },
+  selectOrthoLayer: (activeOrthoId) => {
+    set({ activeOrthoId });
+    persist(get());
+  },
+  setOrthoVisible: (orthoVisible) => {
+    set({ orthoVisible });
+    persist(get());
+  },
+  setOrthoOpacity: (orthoOpacity) => {
+    set({ orthoOpacity: Math.max(0.15, Math.min(1, orthoOpacity)) });
+    persist(get());
+  },
+  removeOrthoLayer: (id) => {
+    void deleteOrthoLayerFromIdb(id);
+    const remaining = get().orthoLayers.filter((l) => l.id !== id);
+    const nextActive = get().activeOrthoId === id ? (remaining[0]?.id ?? null) : get().activeOrthoId;
+    set({ orthoLayers: remaining, activeOrthoId: nextActive });
+    persist(get());
+  },
+  addOrthoDefectMarker: (orthoId, markerInput) => {
+    const target = get().orthoLayers.find((l) => l.id === orthoId);
+    if (!target) return;
+    const nextIdx = target.defects.length + 1;
+    const marker: AerialDefectMarker = {
+      ...markerInput,
+      id: `adf-${Date.now().toString(36)}-${nextIdx}`,
+      code: `D${nextIdx}`,
+      source: "operator_pin",
+    };
+    const updated: DroneOrthoLayer = {
+      ...target,
+      defects: [...target.defects, marker],
+    };
+    void saveOrthoLayerToIdb(updated);
+    set({
+      orthoLayers: get().orthoLayers.map((l) => (l.id === orthoId ? updated : l)),
+    });
+  },
+  resetBook: () => {
+    if (typeof window !== "undefined") {
+      window.localStorage.removeItem(KEY);
+      window.localStorage.removeItem("fieldwright-spatial-v1");
+    }
+    void clearOrthoLayersFromIdb();
+    applySunlightClass(false);
+    applySurfaceTheme(initial.surfaceTheme);
+    set({
+      ...initial,
+      hydrated: true,
+      sealing: false,
+      sealError: "",
+      verifyNote: "",
+      flushingEmails: false,
+      orthoLayers: [],
+      orthoIngesting: false,
+      orthoError: "",
+    });
+  },
+}));

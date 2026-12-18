@@ -1,0 +1,11 @@
+node_modules
+dist
+dev-dist
+.data
+.git
+android
+landing
+*.log
+Dockerfile
+docker-compose.yml
+.dockerignore
