@@ -162,7 +162,7 @@ type FieldState = Persisted & {
   setSurfaceTheme: (theme: SurfaceThemeId) => void;
   createParcel: (input: {
     address: string;
-    roofArchetype: "hip" | "gable" | "deck";
+    roofArchetype: "hip" | "gable" | "deck" | "metal" | "tile";
     pitchRise: number;
     storyFt: number;
     mapX: number;

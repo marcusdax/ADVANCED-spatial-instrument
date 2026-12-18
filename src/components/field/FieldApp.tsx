@@ -86,6 +86,7 @@ import {
 import { EvidenceVerifierCard } from "@/components/field/EvidenceVerifierCard";
 import { FieldFormsDrawer } from "@/components/field/FieldFormsDrawer";
 import { FieldManualSection } from "@/components/field/FieldManualSection";
+import { GeoTiffOrthoBar } from "@/components/field/GeoTiffOrthoBar";
 import { GoogleFieldMap } from "@/components/field/GoogleFieldMap";
 import { PhoneCameraRig } from "@/components/field/PhoneCameraRig";
 import { PhotoDrawer } from "@/components/field/PhotoDrawer";
@@ -491,7 +492,7 @@ function Ground({
     lon: -97.095,
   });
   const [address, setAddress] = useState("");
-  const [roofArchetype, setRoofArchetype] = useState<"hip" | "gable" | "deck">("hip");
+  const [roofArchetype, setRoofArchetype] = useState<"hip" | "gable" | "deck" | "metal" | "tile">("hip");
   const [pitchRise, setPitchRise] = useState(6);
   const [storyFt, setStoryFt] = useState(10);
 
@@ -575,18 +576,20 @@ function Ground({
                 />
               </label>
               <div>
-                <p className="text-xs text-sage">Roof archetype</p>
-                <div className="mt-1 grid grid-cols-3 gap-1">
-                  {(["hip", "gable", "deck"] as const).map((kind) => (
+                <p className="text-xs text-sage">Roof archetype / spec</p>
+                <div className="mt-1 grid grid-cols-5 gap-1">
+                  {(["hip", "gable", "deck", "metal", "tile"] as const).map((kind) => (
                     <button
                       key={kind}
                       type="button"
                       onClick={() => {
                         setRoofArchetype(kind);
                         if (kind === "deck") setPitchRise(0.25);
+                        else if (kind === "metal") setPitchRise(3);
+                        else if (kind === "tile") setPitchRise(5);
                         else if (pitchRise < 1) setPitchRise(6);
                       }}
-                      className={`min-h-11 border text-xs uppercase ${roofArchetype === kind ? "border-ink bg-ink text-paper" : "border-line-strong bg-paper text-ink"}`}
+                      className={`min-h-11 border text-[11px] uppercase ${roofArchetype === kind ? "border-ink bg-ink text-paper" : "border-line-strong bg-paper text-ink"}`}
                     >
                       {kind}
                     </button>
@@ -935,14 +938,22 @@ function Survey({
             <p className="text-sm text-sage">{job.roofClass} · {job.storm}</p>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            {(["iso", "plan", "profile"] as StageViewMode[]).map((mode) => (
+            {(["iso", "plan", "profile", "extrusion", "orbit"] as StageViewMode[]).map((mode) => (
               <button
                 key={mode}
                 type="button"
                 className={`stamp min-h-11 px-3 ${field.stageMode === mode ? "bg-ink text-paper" : "bg-paper text-ink"}`}
                 onClick={() => field.setStageMode(mode)}
               >
-                {mode === "iso" ? "Iso" : mode === "plan" ? "Plan" : "Profile"}
+                {mode === "iso"
+                  ? "Iso"
+                  : mode === "plan"
+                    ? "Plan"
+                    : mode === "profile"
+                      ? "Profile"
+                      : mode === "extrusion"
+                        ? "3D Extrusion"
+                        : "3D Orbit"}
               </button>
             ))}
             <button
@@ -996,6 +1007,15 @@ function Survey({
             selected={field.selectedPlane}
             onSelect={field.setSelected}
             onSam={field.addSam}
+            activeOrtho={field.orthoLayers.find((l) => l.id === field.activeOrthoId) ?? field.orthoLayers[0] ?? null}
+            orthoVisible={field.orthoVisible}
+            orthoOpacity={field.orthoOpacity}
+          />
+          <GeoTiffOrthoBar
+            defectPinMode={false}
+            onToggleDefectPinMode={() => {}}
+            selectedDefectId={null}
+            onSelectDefect={() => {}}
           />
         </div>
 

@@ -12,6 +12,7 @@ import { useField } from "@/field/store";
 import { drawOfflineHybridBase, drawOfflineThermalOverlay, type MapLayerMode } from "@/field/thermalMap";
 
 type MapTool = "pick" | "measure" | "pin";
+export type MapProvider = "google" | "osm" | "usgs" | "offline";
 
 export function PlatMap({
   jobs,
@@ -42,6 +43,7 @@ export function PlatMap({
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [tool, setTool] = useState<MapTool>("pick");
+  const [mapProvider, setMapProvider] = useState<MapProvider>("google");
   const [defectPinMode, setDefectPinMode] = useState(false);
   const [selectedDefect, setSelectedDefect] = useState<AerialDefectMarker | null>(null);
   const [layerMode, setLayerMode] = useState<MapLayerMode>("vector");
@@ -137,7 +139,22 @@ export function PlatMap({
         ny: ((sy - h / 2 - pan.y) / zoom + h / 2) / h,
       });
 
-      if (layerMode === "hybrid" || layerMode === "thermal") {
+      if (mapProvider === "osm") {
+        ctx.fillStyle = isDarkScene ? "#111822" : "#e4ecf4";
+        ctx.fillRect(0, 0, w, h);
+        ctx.strokeStyle = isDarkScene ? "rgba(255,255,255,0.07)" : "rgba(0,0,0,0.07)";
+        ctx.lineWidth = 1;
+        for (let x = 0; x < w; x += 48) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }
+        for (let y = 0; y < h; y += 48) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
+      } else if (mapProvider === "usgs") {
+        ctx.fillStyle = isDarkScene ? "#162016" : "#eaf2e8";
+        ctx.fillRect(0, 0, w, h);
+        ctx.strokeStyle = isDarkScene ? "rgba(40, 120, 60, 0.22)" : "rgba(40, 120, 60, 0.16)";
+        ctx.lineWidth = 1.2;
+        for (let r = 24; r < Math.hypot(w, h); r += 38) {
+          ctx.beginPath(); ctx.arc(w * 0.5, h * 0.5, r, 0, Math.PI * 2); ctx.stroke();
+        }
+      } else if (layerMode === "hybrid" || layerMode === "thermal") {
         drawOfflineHybridBase(ctx, w, h, toScreen, zoom, jobs);
       }
 
@@ -546,6 +563,21 @@ export function PlatMap({
               <Flame className="size-3.5" aria-hidden />
               <span>Thermal IR</span>
             </button>
+          </div>
+
+          <div className="flex items-center gap-1 border border-line-strong bg-paper px-2 min-h-9">
+            <span className="text-[10px] text-sage font-mono">Map Engine:</span>
+            <select
+              value={mapProvider}
+              onChange={(e) => setMapProvider(e.target.value as MapProvider)}
+              className="border-0 bg-transparent text-xs font-medium text-ink focus:outline-none"
+              aria-label="Select mapping engine provider"
+            >
+              <option value="google">Google Maps (Hybrid Cloud)</option>
+              <option value="osm">OpenStreetMap (Open Source Free)</option>
+              <option value="usgs">USGS National Map (Topo/Aerial)</option>
+              <option value="offline">Air-Gap Offline Vector Mesh</option>
+            </select>
           </div>
 
           <button

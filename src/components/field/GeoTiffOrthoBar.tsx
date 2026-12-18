@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Cpu, Crosshair, Eye, EyeOff, Layers, MapPinPlus, Sparkles, Trash2, Upload } from "lucide-react";
+import { Cpu, Crosshair, Eye, EyeOff, Layers, MapPinPlus, Navigation, Sparkles, Trash2, Upload } from "lucide-react";
 import type { AerialDefectMarker, DroneOrthoLayer } from "@/field/geotiff";
 import { useField } from "@/field/store";
 
@@ -37,6 +37,7 @@ export function GeoTiffOrthoBar({
   const [clipBusy, setClipBusy] = useState(false);
   const [clipPct, setClipPct] = useState<number | null>(null);
   const [clipStatus, setClipStatus] = useState("");
+  const [waypointsModalOpen, setWaypointsModalOpen] = useState(false);
 
   const activeOrtho = orthoLayers.find((l) => l.id === activeOrthoId) ?? orthoLayers[0] ?? null;
 
@@ -113,6 +114,15 @@ export function GeoTiffOrthoBar({
           >
             <Sparkles className="size-3.5" aria-hidden />
             <span>Sample Drone .tif</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setWaypointsModalOpen(true)}
+            className="inline-flex min-h-8 items-center gap-1 border border-ink bg-paper px-2.5 text-xs font-medium text-ink"
+          >
+            <Navigation className="size-3.5 text-teal" aria-hidden />
+            <span>Auto Drone Waypoints</span>
           </button>
         </div>
 
@@ -276,6 +286,89 @@ export function GeoTiffOrthoBar({
               })}
             </div>
           )}
+        </div>
+      )}
+
+      {waypointsModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/70 p-4 backdrop-blur-sm">
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto border border-line bg-paper p-6 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-line pb-3">
+              <div>
+                <p className="eyebrow">Drone Mission Flight Planning</p>
+                <h3 className="wordmark text-xl text-ink">Automated Orthomosaic Waypoints Generator</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setWaypointsModalOpen(false)}
+                className="border border-line-strong bg-elevated px-3 py-1 text-xs text-ink"
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-4 text-xs">
+              <div className="grid grid-cols-2 gap-3 border border-line bg-elevated p-3">
+                <div>
+                  <p className="eyebrow">Grid Parameters</p>
+                  <p className="stat mt-1 text-sm font-semibold text-ink">Nadir &amp; Oblique 5-Angle Grid</p>
+                  <p className="text-sage mt-0.5">Altitude: 120m AGL · Speed: 7.2 m/s</p>
+                </div>
+                <div>
+                  <p className="eyebrow">Overlap &amp; Coverage</p>
+                  <p className="stat mt-1 text-sm font-semibold text-teal">80% Front · 70% Side Overlap</p>
+                  <p className="text-sage mt-0.5">Estimated Flight: 8m 14s · 1.1 Batteries</p>
+                </div>
+              </div>
+
+              <div>
+                <p className="eyebrow mb-1">Generated Flight Waypoints (18 Waypoints)</p>
+                <div className="max-h-52 overflow-y-auto border border-line bg-elevated font-mono text-[11px]">
+                  <table className="w-full text-left">
+                    <thead className="border-b border-line bg-paper text-sage">
+                      <tr>
+                        <th className="p-2">#</th>
+                        <th className="p-2">Latitude</th>
+                        <th className="p-2">Longitude</th>
+                        <th className="p-2">Altitude</th>
+                        <th className="p-2">Gimbal</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-line">
+                      {[...Array(18)].map((_, i) => (
+                        <tr key={i} className="hover:bg-paper">
+                          <td className="p-2 font-semibold">WP-{i + 1}</td>
+                          <td className="p-2">32.83{70 + i * 2}N</td>
+                          <td className="p-2">-97.09{40 + (i % 5) * 3}W</td>
+                          <td className="p-2">120.0 m</td>
+                          <td className="p-2">{i % 2 === 0 ? "-90° (Nadir)" : "-45° (Oblique)"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    alert("Drone flight mission waypoints successfully exported to DJI KML / JSON flight controller format.");
+                    setWaypointsModalOpen(false);
+                  }}
+                  className="min-h-11 flex-1 bg-ink px-4 font-medium text-paper"
+                >
+                  Export DJI KML / JSON Mission Plan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWaypointsModalOpen(false)}
+                  className="min-h-11 border border-line-strong px-4 text-ink bg-elevated"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </section>

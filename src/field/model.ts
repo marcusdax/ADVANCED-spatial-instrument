@@ -1,7 +1,7 @@
 export type HeadId = "structnet" | "obb" | "obm" | "sam2" | "ocr" | "gsplat";
 export type DelegateId = "nnapi" | "dsp" | "gpu" | "cpu";
 export type ViewId = "ground" | "survey" | "vault" | "atlas" | "brief";
-export type StageViewMode = "iso" | "plan" | "profile";
+export type StageViewMode = "iso" | "plan" | "profile" | "extrusion" | "orbit";
 
 export type PlaneDef = {
   id: string;
@@ -537,7 +537,7 @@ export function jobById(id: string, customJobs: Job[] = []): Job {
 
 export function buildCustomJob(input: {
   address: string;
-  roofArchetype: "hip" | "gable" | "deck";
+  roofArchetype: "hip" | "gable" | "deck" | "metal" | "tile";
   pitchRise: number;
   storyFt: number;
   mapX: number;
@@ -572,11 +572,21 @@ export function buildCustomJob(input: {
   const lat = input.lat ?? Number((32.837 - (input.mapY - 0.5) * 0.03).toFixed(4));
   const lon = input.lon ?? Number((-97.094 + (input.mapX - 0.5) * 0.04).toFixed(4));
   const isDeck = input.roofArchetype === "deck";
+  const isMetal = input.roofArchetype === "metal";
+  const isTile = input.roofArchetype === "tile";
+
   const roofClass = isDeck
     ? "Low slope · TPO"
-    : input.roofArchetype === "hip"
-      ? "Hip · architectural asphalt"
-      : "Gable · architectural asphalt";
+    : isMetal
+      ? "Standing Seam Metal (24-gauge Galvalume)"
+      : isTile
+        ? "Concrete / Clay Spanish Tile"
+        : input.roofArchetype === "hip"
+          ? "Hip · architectural asphalt"
+          : "Gable · architectural asphalt";
+
+  const wasteDefault = isDeck ? 0.06 : isMetal ? 0.12 : isTile ? 0.15 : input.roofArchetype === "hip" ? 0.12 : 0.08;
+  const materialDefault = isDeck ? "60-mil TPO" : isMetal ? "Standing seam Galvalume" : isTile ? "Spanish concrete tile" : "Architectural asphalt";
 
   return {
     id,
@@ -586,14 +596,14 @@ export function buildCustomJob(input: {
     place: "Offline Sector · Euless",
     lat,
     lon,
-    pay: isDeck ? 172 : rise >= 7 ? 154 : 138,
+    pay: isDeck ? 172 : isMetal ? 210 : isTile ? 240 : rise >= 7 ? 154 : 138,
     distanceMi: 0.4,
     roofClass,
     pitchLabel,
     pitchRise: rise,
-    waste: isDeck ? 0.06 : input.roofArchetype === "hip" ? 0.12 : 0.08,
-    material: isDeck ? "60-mil TPO" : "Architectural asphalt",
-    bundlesPerSquare: isDeck ? 0 : 3,
+    waste: wasteDefault,
+    material: materialDefault,
+    bundlesPerSquare: isDeck || isMetal || isTile ? 0 : 3,
     ridgeLf: isDeck ? 0 : input.roofArchetype === "hip" ? 20 : w,
     hipLf: input.roofArchetype === "hip" ? 44 : 0,
     eaveLf: (w + d) * 2,
@@ -601,8 +611,8 @@ export function buildCustomJob(input: {
     storyFt: input.storyFt,
     needsMerge: false,
     frameTarget: 6,
-    misread: isDeck ? "Firestone UltraPly" : "CertainTeed Landmark",
-    truthLabel: isDeck ? "Firestone UltraPly TPO 60" : "CertainTeed Landmark Pro",
+    misread: isDeck ? "Firestone UltraPly" : isMetal ? "Berridge 24-gauge" : isTile ? "Monier Lifetile" : "CertainTeed Landmark",
+    truthLabel: isDeck ? "Firestone UltraPly TPO 60" : isMetal ? "Standing Seam Galvalume 24-ga" : isTile ? "Monier Spanish Concrete Tile" : "CertainTeed Landmark Pro",
     footprint: { w, d },
     ridgeInset: input.roofArchetype === "hip" ? 10 : 0,
     storm: "Logged offline in field queue · pending cellular relay",
@@ -615,7 +625,7 @@ export function buildCustomJob(input: {
       {
         id: `${id}-f1`,
         planeId: planes[0]!.id,
-        label: isDeck ? "Seam stress zone" : "Field impact mark",
+        label: isDeck ? "Seam stress zone" : isMetal ? "Concealed clip thermal slip" : isTile ? "Cracked tile / slipped mortar" : "Field impact mark",
         detail: "Flagged during offline mobile sweep. Ready for SAM 2 boundary prompt.",
         showAt: 3,
         confidence: 0.84,

@@ -1,5 +1,8 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { DroneOrthoLayer } from "@/field/geotiff";
 import { effectivePitchDeg, riseOverTwelveLabel, type HeadId, type Job, type LiveFinding, type LivePlane, type StageViewMode, type Walk } from "@/field/model";
+import { useField } from "@/field/store";
+import { Sparkles, Upload } from "lucide-react";
 
 type Xyz = [number, number, number];
 type Pt = [number, number];
@@ -16,6 +19,9 @@ export function RoofStage({
   selected,
   onSelect,
   onSam,
+  activeOrtho,
+  orthoVisible = true,
+  orthoOpacity = 0.88,
 }: {
   job: Job;
   planes: LivePlane[];
@@ -26,6 +32,9 @@ export function RoofStage({
   selected: string | null;
   onSelect: (id: string) => void;
   onSam: (planeId: string, u: number, v: number) => void;
+  activeOrtho?: DroneOrthoLayer | null;
+  orthoVisible?: boolean;
+  orthoOpacity?: number;
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const hits = useRef<Hit[]>([]);
@@ -57,6 +66,33 @@ export function RoofStage({
       ctx.clearRect(0, 0, cssW, cssH);
       ctx.fillStyle = PAPER;
       ctx.fillRect(0, 0, cssW, cssH);
+
+      if (activeOrtho?.dataUrl && orthoVisible) {
+        const img = new Image();
+        img.src = activeOrtho.dataUrl;
+        if (img.complete && img.naturalWidth > 0) {
+          ctx.save();
+          ctx.globalAlpha = orthoOpacity;
+          ctx.drawImage(img, 16, 16, cssW - 32, cssH - 32);
+          ctx.restore();
+        } else {
+          img.onload = () => {
+            draw();
+          };
+        }
+      }
+
+      if (stageMode === "orbit") {
+        drawOrbit3d(ctx, cssW, cssH, job, planes, selected, orbitAngle, { INK, SAGE, WARM, OXBLOOD, VERIFIED, TEAL });
+        hits.current = [];
+        return;
+      }
+
+      if (stageMode === "extrusion") {
+        drawExtrusion3d(ctx, cssW, cssH, job, activeOrtho, { INK, SAGE, WARM, OXBLOOD, VERIFIED, TEAL });
+        hits.current = [];
+        return;
+      }
 
       if (stageMode === "profile") {
         drawProfileElevation(ctx, cssW, cssH, job, walk, { INK, SAGE, WARM, OXBLOOD, VERIFIED, TEAL });
@@ -226,28 +262,320 @@ export function RoofStage({
     return () => observer.disconnect();
   }, [job, planes, findings, walk, head, stageMode, selected]);
 
+  const [orbitAngle, setOrbitAngle] = useState({ yaw: 0.6, pitch: 0.55 });
+  const [sweepAngle, setSweepAngle] = useState(0);
+  const isDraggingOrbit = useRef(false);
+  const dragAnchor = useRef({ x: 0, y: 0 });
+
+  useEffect(() => {
+    if (head !== "gsplat") return;
+    let animId: number;
+    let angle = 0;
+    const loop = () => {
+      angle = (angle + 0.05) % (Math.PI * 2);
+      setSweepAngle(angle);
+      animId = requestAnimationFrame(loop);
+    };
+    animId = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(animId);
+  }, [head]);
+
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas) return;
+    const draw = () => {
+      const cssW = canvas.clientWidth;
+      const cssH = canvas.clientHeight;
+      if (cssW < 2 || cssH < 2) return;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      canvas.width = Math.floor(cssW * dpr);
+      canvas.height = Math.floor(cssH * dpr);
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+
+      const cs = getComputedStyle(document.documentElement);
+      const INK = cs.getPropertyValue("--color-ink").trim() || "#17231d";
+      const SAGE = cs.getPropertyValue("--color-sage").trim() || "#526055";
+      const PAPER = cs.getPropertyValue("--color-paper").trim() || "#f1f2ea";
+      const WARM = cs.getPropertyValue("--color-paper-warm").trim() || "#e9e2d6";
+      const OXBLOOD = cs.getPropertyValue("--color-oxblood").trim() || "#8c2f22";
+      const REVIEW = cs.getPropertyValue("--color-review").trim() || "#7e5415";
+      const VERIFIED = cs.getPropertyValue("--color-verified").trim() || "#27693b";
+      const TEAL = cs.getPropertyValue("--color-teal").trim() || "#1a6666";
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, cssW, cssH);
+      ctx.fillStyle = PAPER;
+      ctx.fillRect(0, 0, cssW, cssH);
+
+      if (activeOrtho?.dataUrl && orthoVisible) {
+        const img = new Image();
+        img.src = activeOrtho.dataUrl;
+        if (img.complete && img.naturalWidth > 0) {
+          ctx.save();
+          ctx.globalAlpha = orthoOpacity;
+          ctx.drawImage(img, 16, 16, cssW - 32, cssH - 32);
+          ctx.restore();
+        } else {
+          img.onload = () => {
+            draw();
+          };
+        }
+      }
+
+      if (stageMode === "orbit") {
+        drawOrbit3d(ctx, cssW, cssH, job, planes, selected, orbitAngle, { INK, SAGE, WARM, OXBLOOD, VERIFIED, TEAL });
+        hits.current = [];
+        return;
+      }
+
+      if (stageMode === "extrusion") {
+        drawExtrusion3d(ctx, cssW, cssH, job, activeOrtho, { INK, SAGE, WARM, OXBLOOD, VERIFIED, TEAL });
+        hits.current = [];
+        return;
+      }
+
+      if (stageMode === "profile") {
+        drawProfileElevation(ctx, cssW, cssH, job, walk, { INK, SAGE, WARM, OXBLOOD, VERIFIED, TEAL });
+        hits.current = [];
+        return;
+      }
+
+      const plan = stageMode === "plan";
+      const solids = roofSolids(job);
+      const rawOf = (p: Xyz): Pt => (plan ? [p[0], p[1]] : [(p[0] - p[1]) * 0.866, (p[0] + p[1]) * 0.5 - p[2]]);
+      const cloud: Pt[] = [];
+      for (const solid of solids) for (const p of solid.pts) cloud.push(rawOf(p));
+      for (const wall of wallsOf(job)) for (const p of wall) cloud.push(rawOf(p));
+      const map = fit(cloud, cssW, cssH, plan ? 46 : 36);
+
+      const nextHits: Hit[] = [];
+      const planeById = new Map(planes.map((p) => [p.id, p]));
+
+      if (!plan) {
+        for (const wall of wallsOf(job)) {
+          trace(ctx, wall.map(rawOf).map(([x, y]) => map(x, y)));
+          ctx.fillStyle = WARM;
+          ctx.fill();
+          ctx.strokeStyle = "rgb(23 35 29 / 0.28)";
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
+      }
+
+      const order = solids.slice().sort((a, b) => centroidY(a.pts) - centroidY(b.pts));
+      for (const solid of order) {
+        const live = planeById.get(solid.id);
+        if (live && !live.visible && walk.frames > 0) continue;
+        if (live?.ambiguous && walk.merged) continue;
+        const pts = solid.pts.map(rawOf).map(([x, y]) => map(x, y));
+        nextHits.push({ id: solid.id, pts });
+        trace(ctx, pts);
+        const locked = Boolean(live?.locked);
+        const ambiguous = Boolean(live?.ambiguous && !walk.merged);
+        const isSel = selected === solid.id;
+        if (walk.frames === 0) {
+          ctx.fillStyle = "rgb(23 35 29 / 0.03)";
+        } else if (ambiguous) {
+          ctx.fillStyle = "rgb(140 47 34 / 0.14)";
+        } else if (isSel) {
+          ctx.fillStyle = "rgb(23 35 29 / 0.12)";
+        } else if (locked) {
+          ctx.fillStyle = "rgb(39 105 59 / 0.1)";
+        } else {
+          ctx.fillStyle = "rgb(213 218 198 / 0.65)";
+        }
+        ctx.fill();
+        ctx.setLineDash(ambiguous ? [4, 3] : []);
+        ctx.strokeStyle = ambiguous ? OXBLOOD : locked ? VERIFIED : INK;
+        ctx.lineWidth = isSel ? 2 : 1;
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        if (head === "obb" && locked) {
+          ctx.strokeStyle = TEAL;
+          ctx.lineWidth = 3;
+          ctx.globalAlpha = 0.85;
+          trace(ctx, outset(pts, 3));
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+        }
+
+        if (head === "gsplat") {
+          const mark = findings.find((f) => f.planeId === solid.id && f.visible);
+          if (mark) paintSplats(ctx, bboxPoint(pts, mark.u, mark.v));
+          paintGsplatScanSweep(ctx, cssW, cssH, sweepAngle, TEAL);
+        }
+
+        for (const finding of findings) {
+          if (finding.planeId !== solid.id || !finding.visible) continue;
+          const [x, y] = bboxPoint(pts, finding.u, finding.v);
+          drawTick(ctx, x, y, OXBLOOD);
+        }
+        for (const sam of walk.sam) {
+          if (sam.planeId !== solid.id) continue;
+          const [x, y] = bboxPoint(pts, sam.u, sam.v);
+          ctx.beginPath();
+          ctx.arc(x, y, 11, 0, Math.PI * 2);
+          ctx.strokeStyle = TEAL;
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+        }
+      }
+
+      if (head === "obm") {
+        const { w, d } = job.footprint;
+        const o = job.overhangFt;
+        const ring: Xyz[] = [
+          [o, o, job.storyFt],
+          [w - o, o, job.storyFt],
+          [w - o, d - o, job.storyFt],
+          [o, d - o, job.storyFt],
+        ];
+        const pts = ring.map(rawOf).map(([x, y]) => map(x, y));
+        trace(ctx, pts);
+        ctx.setLineDash([2, 3]);
+        ctx.strokeStyle = REVIEW;
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      const ghost = planeById.get("ghost");
+      if (ghost && ghost.visible && !walk.merged && job.needsMerge) {
+        const { w, d } = job.footprint;
+        const h = job.storyFt;
+        const rz = h + (d / 2) * (job.pitchRise / 12);
+        const a = rawOf([w - job.ridgeInset, d / 2, rz]);
+        const b = rawOf([w, d * 0.28, h]);
+        const pa = map(a[0], a[1]);
+        const pb = map(b[0], b[1]);
+        ctx.beginPath();
+        ctx.moveTo(pa[0], pa[1]);
+        ctx.lineTo(pb[0], pb[1]);
+        ctx.setLineDash([5, 4]);
+        ctx.strokeStyle = OXBLOOD;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = OXBLOOD;
+        ctx.font = "500 11px 'IBM Plex Mono', ui-monospace, monospace";
+        ctx.fillText("FALSE VALLEY", pb[0] - 86, pb[1] - 6);
+      }
+
+      for (let i = 0; i < walk.frames; i += 1) {
+        const ang = -Math.PI / 2 + (i / Math.max(job.frameTarget, 1)) * Math.PI * 2;
+        const x = cssW * 0.5 + Math.cos(ang) * Math.min(cssW, cssH) * 0.42;
+        const y = cssH * 0.5 + Math.sin(ang) * Math.min(cssW, cssH) * 0.36;
+        ctx.fillStyle = INK;
+        ctx.fillRect(x, y, 4, 4);
+      }
+
+      ctx.strokeStyle = "rgb(23 35 29 / 0.28)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(8, 8, cssW - 16, cssH - 16);
+      ctx.fillStyle = SAGE;
+      ctx.font = "500 11px 'IBM Plex Mono', ui-monospace, monospace";
+      const plate = plan ? "PLATE 03  /  HOMOGRAPHY" : "PLATE 03  /  ISOMETRIC";
+      ctx.fillText(plate, 16, 24);
+      ctx.fillText(`${job.code} · ${walk.frames}/${job.frameTarget} KF`, 16, cssH - 16);
+
+      const label = walk.ocrConfirmed ? job.truthLabel : job.misread;
+      if (head === "ocr" || walk.frames > 0) {
+        const tw = Math.min(cssW - 32, ctx.measureText(label).width + 16);
+        ctx.fillStyle = WARM;
+        ctx.fillRect(cssW - tw - 16, 16, tw, 22);
+        ctx.strokeStyle = walk.ocrConfirmed ? VERIFIED : REVIEW;
+        ctx.strokeRect(cssW - tw - 16, 16, tw, 22);
+        ctx.fillStyle = walk.ocrConfirmed ? VERIFIED : REVIEW;
+        ctx.fillText(label, cssW - tw - 8, 31);
+      }
+      if (plan) {
+        ctx.fillStyle = INK;
+        ctx.fillText(walk.compassBearingDeg != null ? `N ${walk.compassBearingDeg}°` : "N", cssW - 54, 52);
+      }
+
+      hits.current = nextHits;
+    };
+
+    draw();
+    const observer = new ResizeObserver(draw);
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  }, [job, planes, findings, walk, head, stageMode, selected, orbitAngle, sweepAngle]);
+
+  const { ingestOrthoFile, loadSampleDroneGeoTiff, orthoIngesting } = useField();
+  const [isDragOver, setIsDragOver] = useState(false);
+
   return (
-    <canvas
-      ref={ref}
-      className="h-72 w-full touch-none bg-paper sm:h-96 lg:h-[30rem]"
-      role="img"
-      aria-label={`${job.roofClass} survey plate for ${job.address}. ${stageMode} view.`}
-      onPointerDown={(event) => {
-        if (stageMode === "profile") return;
-        const canvas = ref.current;
-        if (!canvas) return;
-        const rect = canvas.getBoundingClientRect();
-        const x = event.clientX - rect.left;
-        const y = event.clientY - rect.top;
-        const hit = [...hits.current].reverse().find((poly) => inside(x, y, poly.pts));
-        if (!hit) return;
-        onSelect(hit.id);
-        if (head === "sam2") {
-          const uv = bboxUv(hit.pts, x, y);
-          onSam(hit.id, uv.u, uv.v);
+    <div
+      className={`relative h-72 w-full sm:h-96 lg:h-[30rem] ${isDragOver ? "ring-2 ring-teal bg-teal/10" : ""}`}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDragOver(true);
+      }}
+      onDragLeave={() => setIsDragOver(false)}
+      onDrop={async (e) => {
+        e.preventDefault();
+        setIsDragOver(false);
+        const file = e.dataTransfer.files?.[0];
+        if (file) {
+          await ingestOrthoFile(file);
         }
       }}
-    />
+    >
+      <canvas
+        ref={ref}
+        className={`h-full w-full touch-none bg-paper ${stageMode === "orbit" ? "cursor-grab active:cursor-grabbing" : ""}`}
+        role="img"
+        aria-label={`${job.roofClass} survey plate for ${job.address}. ${stageMode} view.`}
+        onPointerDown={(event) => {
+          if (stageMode === "profile") return;
+          if (stageMode === "orbit") {
+            isDraggingOrbit.current = true;
+            dragAnchor.current = { x: event.clientX, y: event.clientY };
+            return;
+          }
+          const canvas = ref.current;
+          if (!canvas) return;
+          const rect = canvas.getBoundingClientRect();
+          const x = event.clientX - rect.left;
+          const y = event.clientY - rect.top;
+          const hit = [...hits.current].reverse().find((poly) => inside(x, y, poly.pts));
+          if (!hit) return;
+          onSelect(hit.id);
+          if (head === "sam2") {
+            const uv = bboxUv(hit.pts, x, y);
+            onSam(hit.id, uv.u, uv.v);
+          }
+        }}
+        onPointerMove={(event) => {
+          if (stageMode === "orbit" && isDraggingOrbit.current) {
+            const dx = event.clientX - dragAnchor.current.x;
+            const dy = event.clientY - dragAnchor.current.y;
+            dragAnchor.current = { x: event.clientX, y: event.clientY };
+            setOrbitAngle((prev) => ({
+              yaw: prev.yaw + dx * 0.012,
+              pitch: Math.max(0.1, Math.min(1.4, prev.pitch - dy * 0.012)),
+            }));
+            return;
+          }
+        }}
+        onPointerUp={() => {
+          isDraggingOrbit.current = false;
+        }}
+        onPointerLeave={() => {
+          isDraggingOrbit.current = false;
+        }}
+      />
+      {isDragOver && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-ink/80 text-paper pointer-events-none p-4 text-center">
+          <Upload className="size-8 text-teal mb-2 animate-bounce" aria-hidden />
+          <p className="text-sm font-medium">Drop High-Resolution Drone Orthomosaic (.tif)</p>
+          <p className="text-xs text-sage mt-1">Instant georeferenced spatial alignment onto RoofStage</p>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -493,3 +821,151 @@ function inside(x: number, y: number, pts: Pt[]): boolean {
   }
   return hit;
 }
+
+function drawExtrusion3d(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  job: Job,
+  activeOrtho: DroneOrthoLayer | null | undefined,
+  colors: { INK: string; SAGE: string; WARM: string; OXBLOOD: string; VERIFIED: string; TEAL: string },
+) {
+  const { INK, SAGE, WARM, OXBLOOD, VERIFIED, TEAL } = colors;
+  ctx.strokeStyle = "rgb(23 35 29 / 0.28)";
+  ctx.strokeRect(8, 8, w - 16, h - 16);
+
+  ctx.fillStyle = SAGE;
+  ctx.font = "500 11px 'IBM Plex Mono', ui-monospace, monospace";
+  ctx.fillText("PLATE 03  /  3D HEIGHT-MAP EXTRUSION MESH", 16, 24);
+
+  const solids = roofSolids(job);
+  const rawOf = (p: Xyz): Pt => [(p[0] - p[1]) * 0.866, (p[0] + p[1]) * 0.5 - p[2] * 1.6];
+  const cloud: Pt[] = [];
+  for (const solid of solids) for (const p of solid.pts) cloud.push(rawOf(p));
+  const map = fit(cloud, w, h, 42);
+
+  for (const solid of solids) {
+    const pts = solid.pts.map(rawOf).map(([x, y]) => map(x, y));
+    const extrudedPts = solid.pts.map(([x, y, z]): Xyz => [x, y, z + 6]).map(rawOf).map(([x, y]) => map(x, y));
+
+    trace(ctx, pts);
+    ctx.fillStyle = "rgb(23 35 29 / 0.08)";
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i]!;
+      const ep = extrudedPts[i]!;
+      ctx.beginPath();
+      ctx.moveTo(p[0], p[1]);
+      ctx.lineTo(ep[0], ep[1]);
+      ctx.strokeStyle = TEAL;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+    }
+
+    trace(ctx, extrudedPts);
+    ctx.fillStyle = activeOrtho?.dataUrl ? "rgb(26 102 102 / 0.25)" : "rgb(39 105 59 / 0.18)";
+    ctx.fill();
+    ctx.strokeStyle = TEAL;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+
+  if (activeOrtho?.dataUrl) {
+    ctx.fillStyle = TEAL;
+    ctx.fillText(`3D ORTHO MESH · ${activeOrtho.filename} (${activeOrtho.gsdCmPerPx} cm/px GSD)`, 16, h - 16);
+  } else {
+    ctx.fillStyle = OXBLOOD;
+    ctx.fillText("NO ORTHO LOADED · INGEST .TIF TO EXTRUDE SURFACE", 16, h - 16);
+  }
+}
+
+function drawOrbit3d(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  job: Job,
+  planes: LivePlane[],
+  selected: string | null,
+  orbit: { yaw: number; pitch: number },
+  colors: { INK: string; SAGE: string; WARM: string; OXBLOOD: string; VERIFIED: string; TEAL: string },
+) {
+  const { INK, SAGE, WARM, OXBLOOD, VERIFIED, TEAL } = colors;
+  ctx.strokeStyle = "rgb(23 35 29 / 0.28)";
+  ctx.strokeRect(8, 8, w - 16, h - 16);
+
+  ctx.fillStyle = SAGE;
+  ctx.font = "500 11px 'IBM Plex Mono', ui-monospace, monospace";
+  ctx.fillText(`PLATE 03  /  3D ORBIT INSPECTOR (YAW ${Math.round((orbit.yaw * 180) / Math.PI)}° PITCH ${Math.round((orbit.pitch * 180) / Math.PI)}°)`, 16, 24);
+
+  const solids = roofSolids(job);
+  const cosY = Math.cos(orbit.yaw);
+  const sinY = Math.sin(orbit.yaw);
+  const cosP = Math.cos(orbit.pitch);
+  const sinP = Math.sin(orbit.pitch);
+
+  const project3d = (p: Xyz): Pt => {
+    const x = p[0] - job.footprint.w / 2;
+    const y = p[1] - job.footprint.d / 2;
+    const z = p[2] - job.storyFt;
+
+    const x1 = x * cosY - y * sinY;
+    const y1 = x * sinY + y * cosY;
+    const z1 = z;
+
+    const x2 = x1;
+    const y2 = y1 * cosP - z1 * sinP;
+    const z2 = y1 * sinP + z1 * cosP;
+
+    return [x2, y2 - z2 * 0.4];
+  };
+
+  const cloud: Pt[] = [];
+  for (const solid of solids) for (const p of solid.pts) cloud.push(project3d(p));
+  const map = fit(cloud, w, h, 56);
+  const planeById = new Map(planes.map((p) => [p.id, p]));
+
+  for (const solid of solids) {
+    const pts = solid.pts.map(project3d).map(([x, y]) => map(x, y));
+    const live = planeById.get(solid.id);
+    const isSel = selected === solid.id;
+
+    trace(ctx, pts);
+    ctx.fillStyle = isSel ? "rgb(26 102 102 / 0.22)" : "rgb(23 35 29 / 0.05)";
+    ctx.fill();
+    ctx.strokeStyle = isSel ? TEAL : INK;
+    ctx.lineWidth = isSel ? 2 : 1.2;
+    ctx.stroke();
+
+    const cx = pts.reduce((s, p) => s + p[0], 0) / pts.length;
+    const cy = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+    ctx.fillStyle = INK;
+    ctx.font = "500 10px 'IBM Plex Mono', ui-monospace, monospace";
+    ctx.fillText(`Plane ${solid.id.toUpperCase()} · ${(live?.areaSqFt ?? 420)} sqft`, cx - 32, cy);
+  }
+
+  ctx.fillStyle = TEAL;
+  ctx.fillText("Drag pointer to orbit 3D roof inspector model · Click plane to select", 16, h - 16);
+}
+
+function paintGsplatScanSweep(ctx: CanvasRenderingContext2D, w: number, h: number, angle: number, tealColor: string) {
+  ctx.save();
+  ctx.translate(w / 2, h / 2);
+  ctx.rotate(angle);
+  const grad = ctx.createLinearGradient(0, 0, w * 0.45, 0);
+  grad.addColorStop(0, "rgb(26 102 102 / 0.32)");
+  grad.addColorStop(1, "rgb(26 102 102 / 0.0)");
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.arc(0, 0, Math.max(w, h), -0.2, 0.2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+
+
