@@ -43,5 +43,10 @@
     "typescript": "^5.7.2",
     "vite": "^6.2.2",
     "vite-plugin-pwa": "^2.0.0"
+  },
+  "overrides": {
+    "workbox-build": {
+      "glob": "^15.0.8"
+    }
   }
 }
