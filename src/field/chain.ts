@@ -1,5 +1,5 @@
 import JSZip from "jszip";
-import { buildScopeSchedule, takeoff, toPropertyAsset, type Fix, type Job, type Walk } from "@/field/model";
+import { materialLabel, buildScopeSchedule, takeoff, toPropertyAsset, type Fix, type Job, type Walk } from "@/field/model";
 import type { Packet } from "@/field/store";
 
 export type RecordKind =
@@ -279,7 +279,7 @@ export function buildTakeoffCsv(job: Job, walk: Walk, unitCostPerSquare: number,
     ["Net Squares", sheet.squares.toFixed(2)],
     ["Waste (%)", Math.round(sheet.waste * 100).toString()],
     ["Order Squares", sheet.orderSquares.toFixed(2)],
-    ["Material Label", walk.ocrConfirmed ? job.truthLabel : job.misread],
+    ["Material Label", materialLabel(job, walk)],
     ["Bundles", sheet.bundles == null ? "Membrane (not bundled)" : sheet.bundles.toString()],
     ["Ridge (lf)", sheet.ridgeLf.toFixed(1)],
     ["Hip (lf)", sheet.hipLf.toFixed(1)],

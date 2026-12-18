@@ -1,5 +1,5 @@
 import { jsPDF } from "jspdf";
-import {
+import { GEOMETRY_SOURCE_LABEL,
   buildScopeSchedule,
   emptyWalk,
   feet,
@@ -123,7 +123,7 @@ export function generateBatchClaimsPdf(input: {
   const pageHeight = doc.internal.pageSize.getHeight();
   const contentWidth = pageWidth - margin * 2;
   const companyName = (input.profile?.companyName || "AUCTUM FIELDWRIGHT ASSOCIATES").toUpperCase();
-  const inspectorName = input.profile?.inspectorName || "Fieldwright Certified Inspector";
+  const inspectorName = input.profile?.inspectorName || "Inspector name not set";
   const regionLabel = input.regionLabel || "REGIONAL CLAIMS PORTFOLIO";
   const generatedStamp = formatShortDate();
   const stampToken = new Date().toISOString().slice(0, 10).replace(/-/g, "");
@@ -185,7 +185,7 @@ export function generateBatchClaimsPdf(input: {
   doc.setFont("courier", "normal");
   doc.setFontSize(7.8);
   doc.setTextColor("#526055");
-  doc.text(input.profile?.companyEmail || "desk@auctum.atlas", margin + 10, y + 45);
+  doc.text(input.profile?.companyEmail || "", margin + 10, y + 45);
   doc.text(
     `Drift Alerts: ${summary.driftAlertCount} · Records: ${summary.totalRecordsCount}`,
     margin + contentWidth / 2 + 10,
@@ -293,7 +293,7 @@ export function generateBatchClaimsPdf(input: {
     const photos = walk.photos ?? [];
     const lat = fix.mode === "gnss" && fix.lat != null ? fix.lat : job.lat;
     const lon = fix.mode === "gnss" && fix.lon != null ? fix.lon : job.lon;
-    const materialSpec = walk.ocrConfirmed ? job.truthLabel : `${job.material} (provisional)`;
+    const materialSpec = walk.ocrConfirmed && job.truthLabel.trim() ? job.truthLabel : `${job.material} (provisional)`;
 
     doc.addPage();
     y = margin;
@@ -331,7 +331,7 @@ export function generateBatchClaimsPdf(input: {
     doc.setTextColor("#526055");
     doc.text("NET / ORDER TAKEOFF", margin + 8, y + 14);
     doc.text("PITCH & LINEAR EDGES", margin + 160, y + 14);
-    doc.text("VERIFIED MATERIAL SPEC", margin + 336, y + 14);
+    doc.text("MATERIAL SPEC", margin + 336, y + 14);
     doc.setFont("courier", "bold");
     doc.setFontSize(9);
     doc.setTextColor("#17231d");
@@ -341,6 +341,10 @@ export function generateBatchClaimsPdf(input: {
       y + 30,
     );
     doc.setFont("courier", "normal");
+    doc.setFontSize(6.8);
+    doc.setTextColor(sheet.geometry === "field-measured" ? "#27693b" : "#8c2f22");
+    doc.text(GEOMETRY_SOURCE_LABEL[sheet.geometry].slice(0, 40), margin + 8, y + 40);
+    doc.setTextColor("#17231d");
     doc.setFontSize(8.2);
     doc.text(
       `${sheet.pitchLabel} · E:${feet(sheet.eaveLf)} R:${feet(sheet.ridgeLf)} H:${feet(sheet.hipLf)}`,

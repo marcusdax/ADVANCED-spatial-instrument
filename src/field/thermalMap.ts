@@ -5,7 +5,7 @@ export type MapLayerMode = "vector" | "hybrid" | "thermal";
 export const LAYER_MODE_OPTIONS: Array<{ id: MapLayerMode; label: string; hint: string }> = [
   { id: "vector", label: "Vector", hint: "Clean road & parcel boundaries" },
   { id: "hybrid", label: "Hybrid Sat", hint: "Aerial imagery + road vectors" },
-  { id: "thermal", label: "Thermal IR", hint: "Ironbow roof moisture & ΔT layer" },
+  { id: "thermal", label: "Thermal (illustrative)", hint: "Generated pattern, not radiometric data" },
 ];
 
 /**
@@ -185,7 +185,7 @@ export function drawOfflineHybridBase(
     ctx.fillRect(p1.x, p1.y, p2.x - p1.x, p2.y - p1.y);
   }
 
-  // Simulated canopy tree clusters for spatial realism
+  // Decorative schematic tree symbols (not real canopy positions)
   const trees: [number, number, number][] = [
     [0.24, 0.22, 11],
     [0.29, 0.46, 13],

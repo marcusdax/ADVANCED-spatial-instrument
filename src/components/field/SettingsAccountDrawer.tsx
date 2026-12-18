@@ -55,7 +55,7 @@ export function SettingsAccountDrawer({
 
   // Compose email state
   const activeJob = jobById(field.activeJobId, field.customJobs);
-  const [emailTo, setEmailTo] = useState(field.userCompanyProfile.companyEmail || "desk@auctum.atlas");
+  const [emailTo, setEmailTo] = useState(field.userCompanyProfile.companyEmail || "");
   const [emailCc, setEmailCc] = useState("");
   const [emailSubject, setEmailSubject] = useState(`${activeJob.code} · Roof Inspection Dossier (${activeJob.address})`);
   const [emailBody, setEmailBody] = useState(

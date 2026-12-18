@@ -33,7 +33,7 @@ import {
   type HardwareProbe,
   type VisionScreenResult,
 } from "@/field/edgeAi";
-import {
+import { materialLabel,
   money,
   takeoff,
   toPropertyAsset,
@@ -277,6 +277,8 @@ export function OfflineEdgeDesk({
       );
       field.setDepthRelief(res);
       await refreshProbeAndCache();
+    } catch (err) {
+      setDepthAttachedNote(err instanceof Error ? err.message : "Relief analysis failed.");
     } finally {
       setDepthBusy(false);
     }
@@ -313,7 +315,7 @@ export function OfflineEdgeDesk({
     const prompt = [
       `FIELDWRIGHT -> GOOGLE AI EDGE GALLERY (Gemma 3n E2B / FunctionGemma 270M)`,
       `Parcel: ${job.code} · ${job.address}, ${job.place}`,
-      `Roof Assembly: ${job.roofClass} · Pitch ${job.pitchLabel} · Material ${walk.ocrConfirmed ? job.truthLabel : job.misread}`,
+      `Roof Assembly: ${job.roofClass} · Pitch ${job.pitchLabel} · Material ${materialLabel(job, walk)}`,
       `Attached Survey Plates: ${photos.length} · Notes: ${walk.fieldNotes || "None"}`,
       `Task: Inspect the attached roof photo offline. Return JSON fields { planeId, defectLabel, category, severity: "minor"|"moderate"|"severe", repairAction } and check for hail bruising, lifted flashing, or standing water.`,
     ].join("\n");

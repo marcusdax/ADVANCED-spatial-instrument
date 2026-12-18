@@ -193,7 +193,7 @@ export function FieldFormsDrawer({
   const [values, setValues] = useState<Record<string, string | boolean>>({});
   const [selectedPhotoIds, setSelectedPhotoIds] = useState<string[]>([]);
   const [recipientEmail, setRecipientEmail] = useState(
-    field.userCompanyProfile.companyEmail || field.userCompanyProfile.replyToEmail || "desk@auctum.atlas",
+    field.userCompanyProfile.companyEmail || field.userCompanyProfile.replyToEmail || "",
   );
   const [statusMsg, setStatusMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");

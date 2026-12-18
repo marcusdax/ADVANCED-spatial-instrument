@@ -36,15 +36,9 @@ test("summarizeDepthField scores uniform planar relief as low/none ponding risk"
   assert.equal(res.reliefScore, 98);
 });
 
-test("runOfflineDepthRelief produces deterministic offline depth relief without DOM or downloads", async () => {
+test("runOfflineDepthRelief refuses to fabricate relief when no photo can be decoded", async () => {
   const lowSlopeJob = JOBS.find((j) => j.pitchRise < 2) ?? JOBS[0]!;
-  const res = await runOfflineDepthRelief("", lowSlopeJob, false, 2);
-
-  assert.equal(res.engine, "On-Device Luminance Relief Fallback (Uncached Offline)");
-  assert.equal(res.photoSeq, 2);
-  assert.ok(res.sagIndexPct > 10);
-  assert.ok(res.pondingRisk === "moderate" || res.pondingRisk === "high");
-  assert.ok(res.summary.length > 10);
+  await assert.rejects(() => runOfflineDepthRelief("", lowSlopeJob, false, 2), /No photo could be decoded/);
 });
 
 test("emptyWalk initializes depthRelief as null and toPropertyAsset computes systems cleanly", () => {

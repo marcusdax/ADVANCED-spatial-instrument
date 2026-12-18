@@ -23,7 +23,6 @@ class MeshSyncManager {
   private listeners = new Set<(peers: MeshPeer[]) => void>();
   private myId = `inspector-${Math.random().toString(36).slice(2, 8)}`;
   private myName = "Field Inspector";
-  private syncCount = 0;
   private bluetoothDevice: unknown | null = null;
 
   constructor() {
@@ -134,13 +133,17 @@ class MeshSyncManager {
         this.peersMap.set(peerId, {
           id: peerId,
           name: `${devName} (BLE)`,
-          role: "Truck Node",
+          role: "Paired BLE device",
           lastSeen: new Date().toISOString(),
-          rssi: -58,
-          packetsSynced: 1,
+          rssi: undefined,
+          packetsSynced: 0,
         });
         this.notify();
-        return { success: true, peerName: devName, message: `Successfully linked P2P mesh over Bluetooth with ${devName}.` };
+        return {
+          success: true,
+          peerName: devName,
+          message: `Paired with ${devName} over Bluetooth. Packet transfer over BLE is not implemented yet; open tabs on this device sync over BroadcastChannel.`,
+        };
       } catch (err: any) {
         if (err?.name === "NotFoundError" || err?.message?.includes("User cancelled")) {
           return { success: false, peerName: "", message: "Bluetooth device pairing cancelled by user." };
@@ -148,22 +151,13 @@ class MeshSyncManager {
       }
     }
 
-    await new Promise((r) => setTimeout(r, 900));
-    const simId = `sim-truck-${Math.floor(Math.random() * 899 + 100)}`;
-    const simName = `Truck Node Alpha #${simId.slice(-3)}`;
-    this.peersMap.set(simId, {
-      id: simId,
-      name: simName,
-      role: "Rugged Gateway",
-      lastSeen: new Date().toISOString(),
-      rssi: -62,
-      packetsSynced: ++this.syncCount,
-    });
-    this.notify();
+    // No simulated peers: report honestly when Web Bluetooth is unavailable or pairing failed.
     return {
-      success: true,
-      peerName: simName,
-      message: `P2P mesh broadcast connected to ${simName} (Simulated BLE Radio). Outbox packets synced.`,
+      success: false,
+      peerName: "",
+      message: nav.bluetooth?.requestDevice
+        ? "Bluetooth pairing failed. No mesh peer connected."
+        : "Web Bluetooth is not available in this browser. No mesh peer connected.",
     };
   }
 

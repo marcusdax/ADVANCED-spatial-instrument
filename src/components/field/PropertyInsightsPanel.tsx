@@ -7,7 +7,7 @@ import {
   subscribeAuth,
   syncPropertyInsightToFirestore,
 } from "@/field/firebase";
-import {
+import { materialLabel,
   allJobs,
   emptyWalk,
   money,
@@ -177,7 +177,7 @@ export function PropertyInsightsPanel({
       r.meanCondition,
       r.totalCapexUsd,
       r.sheet.orderSquares.toFixed(2),
-      r.walk.ocrConfirmed ? r.job.truthLabel : `${r.job.misread} (unconfirmed)`,
+      materialLabel(r.job, r.walk),
       r.drift ? r.drift.areaDeltaPct : "",
       r.drift ? r.drift.materialMismatch : "",
       r.depthRelief ? r.depthRelief.reliefScore : "",
@@ -398,7 +398,7 @@ export function PropertyInsightsPanel({
                     sys.conditionScore >= 75 ? "text-verified" : sys.conditionScore >= 60 ? "text-teal" : "text-oxblood"
                   }`}
                 >
-                  {sys.conditionScore} / 100
+                  {sys.conditionScore} / 100 <span className="text-[10px] font-normal text-review">est.</span>
                 </span>
               </div>
               <p className="mt-1 font-medium text-ink">{sys.label}</p>
@@ -520,7 +520,7 @@ export function PropertyInsightsPanel({
                     </td>
                     <td className="px-3 py-2">
                       <span className={row.walk.ocrConfirmed ? "text-verified" : "text-review"}>
-                        {row.walk.ocrConfirmed ? row.job.truthLabel : `${row.job.misread} (open)`}
+                        {materialLabel(row.job, row.walk)}
                       </span>
                     </td>
                     <td className="stat px-3 py-2">

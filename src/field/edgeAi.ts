@@ -1,6 +1,6 @@
 import { digestHex } from "@/field/chain";
 import type { AerialDefectMarker, DroneOrthoLayer } from "@/field/geotiff";
-import {
+import { materialLabel,
   gates,
   liveFindings,
   takeoff,
@@ -401,7 +401,7 @@ export async function runOfflineDefectScreening(
   // Zero-dependency on-device pixel contrast & roof-class analyzer when strictly air-gapped & uncached
   const heuristicScores = await analyzeImageHeuristic(imageDataUrl, job);
   return {
-    engine: "On-Device Spatial Texture Fallback (Uncached Offline)",
+    engine: "Pixel heuristic — not a trained model (low confidence; CLIP not cached)",
     topDefect: heuristicScores[0]!.label,
     scores: heuristicScores,
   };
@@ -724,15 +724,8 @@ export async function runOfflineDepthRelief(
   }
 
   if (!loadedFromCanvas) {
-    const lowSlope = job.pitchRise < 2;
-    for (let y = 0; y < gridH; y += 1) {
-      for (let x = 0; x < gridW; x += 1) {
-        const dx = (x / gridW - 0.5) * 2;
-        const dy = (y / gridH - 0.5) * 2;
-        const r2 = dx * dx + dy * dy;
-        grid[y * gridW + x] = lowSlope ? 0.55 - 0.28 * Math.exp(-r2 * 2.2) : 0.4 + 0.35 * (y / gridH);
-      }
-    }
+    // No synthetic relief: without a decodable photo there is nothing to analyse.
+    throw new Error("No photo could be decoded for relief analysis. Capture or attach a roof photo first.");
   }
 
   return summarizeDepthField(
@@ -740,7 +733,7 @@ export async function runOfflineDepthRelief(
     gridW,
     gridH,
     job,
-    "On-Device Luminance Relief Fallback (Uncached Offline)",
+    "Luminance heuristic — brightness, not depth (low confidence; depth model not cached)",
     photoSeq,
   );
 }
@@ -870,7 +863,7 @@ export function runOfflineSpatialAdvisor(prompt: string, job: Job, walk: Walk, f
       `• Net Measured Area: ${Math.round(sheet.areaSqFt)} sq ft (${sheet.squares.toFixed(2)} sq) at ${sheet.pitchLabel} (${sheet.pitchDeg.toFixed(1)}°).`,
       `• Recommended Order: ${sheet.orderSquares.toFixed(2)} sq including ${Math.round(sheet.waste * 100)}% waste${sheet.bundles != null ? ` (${sheet.bundles} bundles)` : ""}.`,
       `• Linear Spec: Ridge ${Math.round(sheet.ridgeLf)} lf · Hip ${Math.round(sheet.hipLf)} lf · Eave ${Math.round(sheet.eaveLf)} lf.`,
-      `• Material Spec: ${walk.ocrConfirmed ? job.truthLabel : `${job.misread} — confirm OCR label before seal`}.`,
+      `• Material Spec: ${walk.ocrConfirmed ? materialLabel(job, walk) : `${materialLabel(job, walk)} — confirm label before seal`}.`,
     ].join("\n");
   }
 

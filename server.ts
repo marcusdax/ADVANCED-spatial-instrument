@@ -111,7 +111,7 @@ async function startServer() {
       : "Fieldwright Spatial Instrument").slice(0, 120);
     const fromEmail = (typeof body.fromEmail === "string" && body.fromEmail.includes("@")
       ? body.fromEmail.trim()
-      : "dispatch@auctum.atlas").slice(0, 160);
+      : "").slice(0, 160);
     const companyName = (typeof body.companyName === "string" ? body.companyName.trim() : "Auctum Fieldwright").slice(0, 120);
     const attachments = Array.isArray(body.attachmentNames)
       ? body.attachmentNames.filter((a): a is string => typeof a === "string").slice(0, 16)
@@ -1505,7 +1505,7 @@ async function startServer() {
 
   app.get("/api/download/apk", async (_req: Request, res: Response) => {
     const apkReleaseUrl =
-      "https://github.com/marcusdax/fieldwright-spatial-instrument/releases/download/v1.0.0-android/fieldwright-spatial-instrument-v1.0.0.apk";
+      "https://github.com/marcusdax/ADVANCED-spatial-instrument/releases/download/v1.0.0-android/fieldwright-spatial-instrument-v1.0.0.apk";
     try {
       const apkResp = await fetch(apkReleaseUrl, {
         headers: { "User-Agent": "FieldwrightSpatialInstrument/1.0" },
